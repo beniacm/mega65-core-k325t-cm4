@@ -1021,6 +1021,7 @@ architecture Behavioral of viciv is
   signal quad_s : std_logic_vector(1 downto 0) := "00";       -- quad_px_en, synchronised
   signal rb_q17 : std_logic := '0';                           -- bit 17 chain after a 4 px step
   signal exp_fastx : std_logic;                               -- the expander's fast object parts
+  signal obj_disp : std_logic := '0';                         -- first expanded GOTOX dispatched
   signal exp_mdata32 : unsigned(31 downto 0) := (others => '0');
   signal fq_rd : std_logic;                                   -- 4 px: a glyph read is due (D2/DFull)
   -- the decoder's own copies of a decoded GOTOX's effects on the tokens after it (Y offset, its
@@ -1477,7 +1478,7 @@ begin
               rb_ra => raster_buffer_read_address,
               chargen_active => chargen_active, xcounter => xcounter,
               ycounter => ycounter, paint_ready => paint_ready, glyph_goto => glyph_goto,
-              list_in_exp => list_in_exp, list_save_armed => list_save_armed,
+              list_in_exp => list_in_exp, list_save_armed => list_save_armed, obj_disp => obj_disp,
               diag_sel => diag_sel, diag_clr => diag_clr, diag_val => diag_val);
 
 
@@ -3810,6 +3811,7 @@ begin
       rv2_s <= rv2_s(0) & rrb_v2_en;
       hold_s <= hold_s(0) & obj_hold;
       exp_copy_start <= '0';
+      obj_disp <= '0';
       if external_frame_y_zero = '0' and last_external_frame_y_zero='1'
          and rv2_s(1) = '1' and hold_s(1) = '0' then
         exp_copy_start <= '1';
@@ -5579,6 +5581,7 @@ begin
               if list_in_exp = '1' and list_save_armed = '1' then
                 list_saved_max <= raster_buffer_max_write_address;
                 list_save_armed <= '0';
+                obj_disp <= '1';                  -- (diagnostic counter 26, any token path)
               end if;
 
               -- for GOTOX chars glyph_4bit is the ROWMASK enable bit

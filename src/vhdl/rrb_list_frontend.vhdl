@@ -69,6 +69,9 @@ entity rrb_list_frontend is
     xcounter         : in  unsigned(13 downto 0);
     ycounter         : in  unsigned(11 downto 0);
     paint_ready, glyph_goto, list_in_exp, list_save_armed : in std_logic;
+    -- the first GOTOX of the expanded part was dispatched (one cycle later; 4 px mode dispatches
+    -- it before paint_ready, which the condition below waits for)
+    obj_disp         : in std_logic := '0';
     diag_sel         : in  unsigned(4 downto 0);
     diag_clr         : in  std_logic;
     diag_val         : out unsigned(15 downto 0) := (others => '0')
@@ -331,8 +334,8 @@ begin
           dg_paint_run <= '0';
           if dg_line_t > dg_cnt(DG_PAINT_MAX) then dg_cnt(DG_PAINT_MAX) <= dg_line_t; end if;
         end if;
-        if dg_obj_pend = '1' and st_dispatch = '1' and paint_ready = '1'
-           and glyph_goto = '1' and list_in_exp = '1' and list_save_armed = '1' then
+        if dg_obj_pend = '1' and ((st_dispatch = '1' and paint_ready = '1'
+           and glyph_goto = '1' and list_in_exp = '1' and list_save_armed = '1') or obj_disp = '1') then
           dg_obj_pend <= '0';
           if dg_line_t > dg_cnt(DG_OBJ_MAX) then dg_cnt(DG_OBJ_MAX) <= dg_line_t; end if;
         end if;
