@@ -156,6 +156,13 @@ architecture rtl of rk_bridge is
 
   -- ---------------- fast (clk) domain ----------------
   -- SPI slave
+  -- Input stage: sck_i / cs_i / mosi_i are the pads' IOB flip-flops (xdc: IOB TRUE), the first
+  -- synchroniser stage; sck_s(0) / cs_s(0) / mosi_s(0) are only their names.  ASYNC_REG is on
+  -- the fabric stages (sck_s(2 downto 1), cs_s(1), mosi_s(1)) alone: with the IOB flop inside the
+  -- ASYNC_REG vector Vivado could not build its one-slice shape (Shape Builder 18-119) and placed
+  -- the second stage anywhere.
+  signal sck_i, mosi_i : std_logic := '0';
+  signal cs_i   : std_logic := '1';
   signal sck_s  : std_logic_vector(2 downto 0) := (others => '0');
   signal cs_s   : std_logic_vector(1 downto 0) := (others => '1');
   signal mosi_s : std_logic_vector(1 downto 0) := (others => '0');
@@ -344,6 +351,7 @@ begin
   -- fast side
   -------------------------------------------------------------------------
   spi_miso   <= miso_r;
+  sck_s(0) <= sck_i; cs_s(0) <= cs_i; mosi_s(0) <= mosi_i;   -- (the IOB stage)
   eth_tx_raddr <= eth_raddr;
   eth_rx_len   <= eth_rxlen;
   spi_active <= not cs_s(1);
@@ -501,9 +509,9 @@ begin
       ------------------------------------------------------------------
       -- SPI slave
       ------------------------------------------------------------------
-      sck_s  <= sck_s(1 downto 0) & spi_sck;
-      cs_s   <= cs_s(0) & spi_cs_n;
-      mosi_s <= mosi_s(0) & spi_mosi;
+      sck_i  <= spi_sck;  sck_s(2 downto 1) <= sck_s(1 downto 0);
+      cs_i   <= spi_cs_n; cs_s(1) <= cs_s(0);
+      mosi_i <= spi_mosi; mosi_s(1) <= mosi_s(0);
 
       ------------------------------------------------------------------
       -- configuration flash engine: one byte = 8 bits x 6 clocks
