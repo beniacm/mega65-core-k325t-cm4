@@ -51,8 +51,9 @@ make bin/qmtech-k325t-cm4.bit          # or the harness's scripts/build.sh (hand
 Vivado 2025.2 was used.  Load with JTAG for testing, or write it to the configuration flash
 from the Rockchip (`m65flash.py write 0 …` in the harness).
 
-**Radxa CM3 instead of the Luckfox Core3566** (branch `radxacm3`): the Radxa CM3 puts other
-RK3566 pads on the 28 CM4 lines, so it has its own target:
+**Radxa CM3 instead of the Luckfox Core3566** (same branch since 2026-12; the old `radxacm3`
+branch is merged): the Radxa CM3 puts other RK3566 pads on the 28 CM4 lines, so it has its own
+target:
 ```
 make bin/qmtech-k325t-cm4-radxacm3.bit
 ```
