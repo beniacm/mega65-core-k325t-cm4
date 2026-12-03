@@ -52,7 +52,10 @@
 --   18 free Ethernet RX slots   19 Ethernet frames dropped (no free TX slot)
 --   flags: b0 rd_req b1 rd_ready b2 wr_req b3 sd inited b4 uart rx overflow
 --          b5 rd_error
---   20 SD buses (K325T): b0 card detected in the J12 Pmod, b1 J12 card hidden (ctrl b6)
+--   24 SD buses (K325T): b0 card detected in the J12 Pmod, b1 J12 card hidden (ctrl b6)
+--      (20..23 stay 0: m65io's frame check reads bytes 20 and 21 as zero)
+--   25..36 SD bus 1 logic analyser (k325t_sd_pmod): SCLK edges (16), MISO-low edges (16),
+--      last 32 MISO bits and last 32 MOSI bits at the latest MISO-low edge (all BE)
 --   52 core id  53 flash overrun  54..55 prefetch valid bitmap (BE)  56..57 prefetch hits
 --   (BE, wraps)  58 slot the emulator reads (16 = the SD_PUT slot)  59 VIDEO sel readback
 -- Read cache (v4): 16 prefetch slots + 1 demand slot (SD_PUT) in one 16 KB block RAM.  While
@@ -124,7 +127,8 @@ entity rk_bridge is
     video_sel      : out std_logic_vector(7 downto 0) := x"00";   -- 0x70 VIDEO (clk domain)
     video_diag     : in  std_logic_vector(31 downto 0) := (others => '0');  -- STATUS 60..63 (async, diagnostic)
     video_diag2    : in  std_logic_vector(63 downto 0) := (others => '0');  -- STATUS 64..71 (async, diagnostic)
-    sd_status      : in  std_logic_vector(7 downto 0) := (others => '0');   -- STATUS 20 (async, diagnostic)
+    sd_status      : in  std_logic_vector(7 downto 0) := (others => '0');   -- STATUS 24 (async, diagnostic)
+    sd_diag        : in  std_logic_vector(95 downto 0) := (others => '0');  -- STATUS 25..36 (async, diagnostic)
     iprog_addr     : out std_logic_vector(31 downto 0);
     -- Ethernet virtual PHY (eth_vphy, clk side)
     eth_tx_avail   : in  std_logic := '0';
@@ -402,7 +406,8 @@ begin
         when 17 => if eth_avail_r = '1' then v := std_logic_vector(eth_len_r(7 downto 0)); end if;
         when 18 => v := "0000" & std_logic_vector(eth_free_r);
         when 19 => v := std_logic_vector(eth_drops_r);
-        when 20 => v := sd_status;
+        when 24 => v := sd_status;
+        when 25 to 36 => v := sd_diag(95 - (st - 25) * 8 downto 88 - (st - 25) * 8);
         when 52 => v := CORE_ID;
         when 53 => v := "0000000" & fl_ovf;
         when 54 => v := vld(15 downto 8);

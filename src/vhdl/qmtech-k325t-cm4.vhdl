@@ -206,6 +206,7 @@ architecture Behavioral of container is
   signal sd2_cs, sd2_clk, sd2_mosi, sd2_miso : std_logic;
   signal sd2_present, sd2_hide : std_logic;
   signal sd_status  : std_logic_vector(7 downto 0);
+  signal sd2_diag   : std_logic_vector(95 downto 0);
   signal dipsw_k    : std_logic_vector(4 downto 0);
   signal emu_rd_req, emu_wr_req, emu_rd_ready, emu_wr_ack, emu_inited : std_logic;
   signal emu_rd_error : std_logic;
@@ -589,7 +590,8 @@ begin
       video_sel => video_sel,                     -- 0x70 VIDEO: picture source
       video_diag => video_diag,                   -- STATUS 60..63: linux_fb diagnostics
       video_diag2 => video_diag2,                 -- STATUS 64..71: raw BT1120 bus statistics
-      sd_status => sd_status,                     -- STATUS 20: J12 card detect / hidden
+      sd_status => sd_status,                     -- STATUS 24: J12 card detect / hidden
+      sd_diag => sd2_diag,                        -- STATUS 25..36: SD bus 1 logic analyser
       spi_active => rk_active
     );
 
@@ -600,6 +602,7 @@ begin
   sd2_hide    <= rk_ctrl_s(6);
   sdpmod0 : entity work.k325t_sd_pmod
     port map(
+      clk => cpuclock, diag => sd2_diag,
       hide => sd2_hide,
       cs2_bo => sd2_cs, sclk2_o => sd2_clk, mosi2_o => sd2_mosi, miso2_i => sd2_miso,
       pad_cs => sd_cs, pad_sclk => sd_clk, pad_mosi => sd_mosi, pad_miso => sd_miso,
