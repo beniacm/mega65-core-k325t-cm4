@@ -19,7 +19,8 @@ the same board is [beniacm/c64mega65-k325t-cm4](https://github.com/beniacm/c64me
 |---|---|
 | `src/vhdl/qmtech-k325t-cm4.vhdl`, `.xdc` | top level (derived from `wukong.vhdl`): clocks, HDMI on J11 (Sipeed DVI Pmod), QSPI, MIG, bridge |
 | `src/vhdl/rk_bridge.vhdl` | SPI slave to the Rockchip: SD sectors (with a 16-slot read cache), keyboard matrix, joysticks/pots, monitor UART, Ethernet frames, flash pass-through, reconfiguration |
-| `src/vhdl/sd_emu.vhdl` | SPI SDHC card emulator in front of the MEGA65's SD controller |
+| `src/vhdl/sd_emu.vhdl` | SPI SDHC card emulator on the MEGA65's SD bus 0 (the module serves a card image) |
+| `src/vhdl/k325t_sd_pmod.vhdl` | SD bus 1 = a microSD card in a Pmod on J12 (cut-off control, card detect, a small bus logic analyser) |
 | `src/vhdl/ddr3_attic.vhdl`, `qmtech-k325t-cm4_mig_ddr3.prj` | attic RAM on the board's DDR3 (8 MB after reset, 64 MB via `$BFFFFFC`) |
 | `src/vhdl/eth_vphy.vhdl` | virtual RMII PHY: the MEGA65 Ethernet MAC through the Rockchip |
 | `src/vhdl/soft_rtc.vhdl` | battery-less RTC at `$FFD7110` (set from the Rockchip's NTP time) + the XCTL register |
@@ -42,6 +43,34 @@ defaults keep every other board unchanged): `gs4510.vhdl` (chip RAM size gate, r
 fixes: `cia6526.vhdl` powers up the timer latches/counters as `$FFFF` like a MOS 6526 (the ROM's
 RTC-less clock calibration hung on `$0001`), and `megaflash/mf_utility.c` reads board ids
 >= `$20` as whole bytes (it split `$62` into model 2 / minor 6, i.e. "R2", 4 MB slots).
+
+## Two SD cards: the module's card image (bus 0) and a microSD card on J12 (bus 1)
+
+The MEGA65 has one SD controller and two SD buses, switched with `$D680` <- `$C0` / `$C1`
+(the bus in use reads back in `$D680` bit 7).  Here **bus 0** is the card image the Rockchip
+module serves (`sd_emu` + `rk_bridge`), **bus 1** is a microSD card in a Sipeed TF-card Pmod on
+**J12** (Digilent order: pin 1 CS = E21, 2 MOSI = D23, 3 MISO = D25, 4 SCLK = F23, 7/8 DAT1/DAT2
+held high, 9 card detect = E25).  The bus not selected gets no clock edge, so a command meant for
+one card never reaches the other.  (Before 2026-12 the J12 pins were wired in parallel to the
+image's bus with only MISO switched; a card there heard every command for the image, writes
+included.  Do not use older bitstreams with a card in J12.)
+
+- **Selection, automatic by presence:** HYPPO tries bus 1 first (upstream behaviour); a J12 card
+  that initialises is booted and used by the DOS, the freezer and the tools; otherwise bus 0, the
+  card image, is used, as before.  A bus-1 card without a usable MEGA65 system (no FAT32 disk,
+  no `MEGA65.ROM`) makes this target's HYPPO fall back to bus 0 instead of retrying for ever.
+- **Forcing the image:** bridge INPUT ctrl bit 6 cuts the J12 card off (CS high, SCLK/MOSI idle,
+  MISO reads 1), from the module: `m65ctl sd image`, back with `m65ctl sd auto`.  Programs can
+  switch with `$D680` <- `$C0` / `$C1` as on any MEGA65 (FDISK lists both buses).
+- Bridge STATUS byte 24: b0 card detect, b1 card cut off; 25..36: bus-1 logic analyser (SCLK
+  edges, MISO-low edges, last 32 MISO / MOSI bits).  Ctrl bit 7 = the MEGA65's DIP switch 2
+  (Ethernet remote control, off unless the module sets it); ctrl bit 3 has no function now.
+
+**State (2026-12-03):** tested on the board: the image path (boot, DOS, freezer, the tools over
+the network) and the fallback to the image when the J12 card does not initialise; the bus
+isolation in simulation.  **A real card has NOT yet worked on J12**: card bring-up is open (tried
+with one 32 GB UHS card, which answers CMD0 / CMD8 and ~280 ACMD41 polls with "idle" and then
+falls silent ~120 ms after CMD0).
 
 ## Build
 
