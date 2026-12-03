@@ -35,13 +35,18 @@ set_property -dict {PACKAGE_PIN A19 IOSTANDARD TMDS_33} [get_ports {tmds_data_n[
 set_property -dict {PACKAGE_PIN B20 IOSTANDARD TMDS_33} [get_ports tmds_clk_p]
 set_property -dict {PACKAGE_PIN A20 IOSTANDARD TMDS_33} [get_ports tmds_clk_n]
 
-## J12: SD Pmod, Digilent order (1=DAT3/CS 2=CMD/MOSI 3=DAT0/MISO 4=CLK 7=DAT1 8=DAT2)
-set_property -dict {PACKAGE_PIN E21 IOSTANDARD LVCMOS33 DRIVE 8}             [get_ports sd_cs]
-set_property -dict {PACKAGE_PIN D23 IOSTANDARD LVCMOS33 DRIVE 8}             [get_ports sd_mosi]
+## J12: SD Pmod = the MEGA65's SD bus 1 (k325t_sd_pmod), Digilent order (1=DAT3/CS 2=CMD/MOSI
+## 3=DAT0/MISO 4=CLK 7=DAT1 8=DAT2 9=CD, low = card), as the 2026-07-18 lab VIO/pin scan and the
+## 2026-12-03 passive fingerprint (pin 9 low with a card) showed.  SPI mode at 20.25 MHz
+## (40.5 MHz / 2; 321 kHz during init): slow edges are plenty, no IOB registers (SdCardCtrl samples
+## MISO a full SCLK period after the card's launching edge; an output register would halve that).
+set_property -dict {PACKAGE_PIN E21 IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW}   [get_ports sd_cs]
+set_property -dict {PACKAGE_PIN D23 IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW}   [get_ports sd_mosi]
 set_property -dict {PACKAGE_PIN D25 IOSTANDARD LVCMOS33 PULLUP TRUE}         [get_ports sd_miso]
-set_property -dict {PACKAGE_PIN F23 IOSTANDARD LVCMOS33 DRIVE 8 SLEW FAST}   [get_ports sd_clk]
+set_property -dict {PACKAGE_PIN F23 IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW}   [get_ports sd_clk]
 set_property -dict {PACKAGE_PIN E22 IOSTANDARD LVCMOS33}                     [get_ports sd_dat1]
 set_property -dict {PACKAGE_PIN D24 IOSTANDARD LVCMOS33}                     [get_ports sd_dat2]
+set_property -dict {PACKAGE_PIN E25 IOSTANDARD LVCMOS33 PULLUP TRUE}         [get_ports sd_cd_n]
 
 ## J13: Sipeed DS2x2 Pmod (pins 1-4 = pad 1: cs mosi miso clk; 7-10 = pad 2).
 ## Derived from the Primer25K dock numbering used in ~/projects/spectrumnext.
@@ -134,7 +139,7 @@ create_generated_clock -name clock60  [get_pins AUDIO_TONE/CLOCK/MMCM/CLKOUT1]
 set_false_path -from [get_clocks clock41] -to [get_clocks clock60]
 
 ## Asynchronous inputs (synchronised in RTL)
-set_false_path -from [get_ports {reset_button restore_btn ds1_miso ds2_miso sd_miso rk_sck rk_cs_n rk_mosi}]
+set_false_path -from [get_ports {reset_button restore_btn ds1_miso ds2_miso sd_miso sd_cd_n rk_sck rk_cs_n rk_mosi}]
 set_false_path -to   [get_ports rk_miso]
 set_false_path -to   [get_ports {led[*]}]
 

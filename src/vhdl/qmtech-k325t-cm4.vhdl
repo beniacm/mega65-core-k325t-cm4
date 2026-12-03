@@ -9,10 +9,11 @@
 -- Derived from wukong.vhdl (HDMI via vga_to_hdmi + fabric 10:1 serialiser).
 --
 --   J11  Sipeed DVI Pmod      HDMI/DVI 576p50, 27 MHz pixel, TMDS_33
---   J12  SD Pmod (Digilent)   internal SD card, SPI mode
+--   J12  SD Pmod (Digilent)   microSD card on the MEGA65's SD bus 1 (SPI mode); HYPPO boots it
+--                             when it answers, else bus 0 = the Rockchip's card image
 --   J13  Sipeed DS2x2 Pmod    two DualShock2 pads -> joystick ports 2 and 1
 --   CM4  GPIO bus             Rockchip service bridge on spi3-m1 (rk_bridge):
---                             SD-card emulation (sectors served by the Rockchip),
+--                             SD-card emulation on SD bus 0 (sectors served by the Rockchip),
 --                             serial monitor, keyboard matrix, joysticks, reset.
 --                             Only the 4 spi3 lines are used: the other CM4
 --                             pads may be driven by the Rockchip (BT1120 mux).
@@ -63,13 +64,14 @@ entity container is
     qspi_db  : inout unsigned(3 downto 0);
     qspi_csn : out   std_logic;
 
-    -- SD card on J12 (SPI mode).
+    -- SD card on J12 (SPI mode), the MEGA65's SD bus 1 (k325t_sd_pmod).
     sd_cs   : out std_logic;
     sd_clk  : out std_logic;
     sd_mosi : out std_logic;
     sd_miso : in  std_logic;
     sd_dat1 : out std_logic;
     sd_dat2 : out std_logic;
+    sd_cd_n : in  std_logic;          -- Pmod pin 9: card detect, low = card in the socket
 
     -- DualShock2 pads on J13 (Sipeed DS2x2 Pmod).
     ds1_clk  : out std_logic;
@@ -200,6 +202,11 @@ architecture Behavioral of container is
   -- Rockchip bridge / SD emulator.
   signal sd_cs_int, sd_clk_int, sd_mosi_int, sd_miso_int : std_logic;
   signal emu_miso   : std_logic;
+  -- SD bus 1 = J12 Pmod card
+  signal sd2_cs, sd2_clk, sd2_mosi, sd2_miso : std_logic;
+  signal sd2_present, sd2_hide : std_logic;
+  signal sd_status  : std_logic_vector(7 downto 0);
+  signal dipsw_k    : std_logic_vector(4 downto 0);
   signal emu_rd_req, emu_wr_req, emu_rd_ready, emu_wr_ack, emu_inited : std_logic;
   signal emu_rd_error : std_logic;
   signal emu_lba    : unsigned(31 downto 0);
@@ -582,14 +589,24 @@ begin
       video_sel => video_sel,                     -- 0x70 VIDEO: picture source
       video_diag => video_diag,                   -- STATUS 60..63: linux_fb diagnostics
       video_diag2 => video_diag2,                 -- STATUS 64..71: raw BT1120 bus statistics
+      sd_status => sd_status,                     -- STATUS 20: J12 card detect / hidden
       spi_active => rk_active
     );
 
-  -- Physical J12 card or the emulator (rk ctrl bit 3 = physical).
-  sd_cs   <= sd_cs_int;
-  sd_clk  <= sd_clk_int;
-  sd_mosi <= sd_mosi_int;
-  sd_miso_int <= emu_miso when rk_ctrl(3) = '0' else sd_miso;
+  -- SD bus 0 = the emulator (sdemu0 above): sd_*_int, MISO straight from it.
+  -- SD bus 1 = the J12 card; bridge ctrl bit 6 hides it (the Linux image is then the only card).
+  -- (ctrl bit 3 -- the old "J12 MISO instead of the emulator's" switch -- has no function now.)
+  sd_miso_int <= emu_miso;
+  sd2_hide    <= rk_ctrl_s(6);
+  sdpmod0 : entity work.k325t_sd_pmod
+    port map(
+      hide => sd2_hide,
+      cs2_bo => sd2_cs, sclk2_o => sd2_clk, mosi2_o => sd2_mosi, miso2_i => sd2_miso,
+      pad_cs => sd_cs, pad_sclk => sd_clk, pad_mosi => sd_mosi, pad_miso => sd_miso,
+      pad_cd_n => sd_cd_n, card_present => sd2_present
+    );
+  sd_status <= "000000" & sd2_hide & sd2_present;
+  dipsw_k   <= "000" & rk_ctrl_s(7) & '0';
   monitor_rx        <= mon_rx;
   widget_restore_n  <= not rk_ctrl(1);
   widget_capslock_n <= not rk_ctrl(2);
@@ -719,11 +736,15 @@ begin
       fb_poty       => '0',
       bridge_pots   => rk_pots,                    -- 1351 mouse / paddles via the Rockchip
 
-      -- Internal SD card (bus #1) on J12.
+      -- SD bus 0: the Rockchip's card image (sd_emu); bus 1: the J12 Pmod card.
       cs_bo  => sd_cs_int,
       sclk_o => sd_clk_int,
       mosi_o => sd_mosi_int,
       miso_i => sd_miso_int,
+      cs2_bo  => sd2_cs,
+      sclk2_o => sd2_clk,
+      mosi2_o => sd2_mosi,
+      miso2_i => sd2_miso,
 
       -- Serial monitor (Rockchip UART).
       UART_TXD => uart_txd_int,
@@ -732,7 +753,9 @@ begin
       portp_out => portp,
 
       sw    => (others => '0'),
-      dipsw => (others => '0'),
+      -- DIP switch 2 = Ethernet remote control (etherload / mega65_ftp -e): bridge ctrl bit 7,
+      -- off unless the Rockchip turns it on (`m65ctl ethremote on`), as on a MEGA65 out of the box
+      dipsw => dipsw_k,
       btn   => (others => '1'),
 
       -- Not present on this board.
@@ -740,7 +763,6 @@ begin
       iec_clk_external  => '1',
       iec_srq_external  => '1',
       iec_bus_active    => '0',
-      miso2_i           => '1',
       f_index           => '1',
       f_track0          => '1',
       f_writeprotect    => '1',

@@ -225,6 +225,7 @@ set files [list \
  "[file normalize "$origin_dir/src/vhdl/ddrwrapper.vhdl"]"\
  "[file normalize "$origin_dir/src/vhdl/qmtech-k325t-cm4.vhdl"]"\
  "[file normalize "$origin_dir/src/vhdl/sd_emu.vhdl"]"\
+ "[file normalize "$origin_dir/src/vhdl/k325t_sd_pmod.vhdl"]"\
  "[file normalize "$origin_dir/src/vhdl/rk_bridge.vhdl"]"\
  "[file normalize "$origin_dir/src/vhdl/ddr3_attic.vhdl"]"\
  "[file normalize "$origin_dir/src/vhdl/eth_vphy.vhdl"]"\

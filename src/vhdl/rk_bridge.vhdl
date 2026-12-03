@@ -37,7 +37,10 @@
 --                   low (16), FF words on the low / high byte (8+8), BT1120 clock count / 65536
 --   0x30 INPUT    : cmd, ctrl, joyA, joyB, col0..col8   (all active high)
 --                   ctrl: b0 hold CPU reset, b1 RESTORE, b2 CAPS LOCK,
---                         b3 use physical J12 SD instead of the emulator
+--                         b3 unused (was: J12 card MISO instead of the emulator's),
+--                         b4/b5 cursor up/left keys, b6 hide the J12 SD card (MEGA65 SD
+--                         bus 1; the Linux image on bus 0 is then the only card),
+--                         b7 Ethernet remote control on (the MEGA65's DIP switch 2)
 --                   joy : b0 up b1 down b2 left b3 right b4 fire
 --                   colN: MEGA65 keyboard matrix column N, bit = row
 --
@@ -49,6 +52,7 @@
 --   18 free Ethernet RX slots   19 Ethernet frames dropped (no free TX slot)
 --   flags: b0 rd_req b1 rd_ready b2 wr_req b3 sd inited b4 uart rx overflow
 --          b5 rd_error
+--   20 SD buses (K325T): b0 card detected in the J12 Pmod, b1 J12 card hidden (ctrl b6)
 --   52 core id  53 flash overrun  54..55 prefetch valid bitmap (BE)  56..57 prefetch hits
 --   (BE, wraps)  58 slot the emulator reads (16 = the SD_PUT slot)  59 VIDEO sel readback
 -- Read cache (v4): 16 prefetch slots + 1 demand slot (SD_PUT) in one 16 KB block RAM.  While
@@ -120,6 +124,7 @@ entity rk_bridge is
     video_sel      : out std_logic_vector(7 downto 0) := x"00";   -- 0x70 VIDEO (clk domain)
     video_diag     : in  std_logic_vector(31 downto 0) := (others => '0');  -- STATUS 60..63 (async, diagnostic)
     video_diag2    : in  std_logic_vector(63 downto 0) := (others => '0');  -- STATUS 64..71 (async, diagnostic)
+    sd_status      : in  std_logic_vector(7 downto 0) := (others => '0');   -- STATUS 20 (async, diagnostic)
     iprog_addr     : out std_logic_vector(31 downto 0);
     -- Ethernet virtual PHY (eth_vphy, clk side)
     eth_tx_avail   : in  std_logic := '0';
@@ -397,6 +402,7 @@ begin
         when 17 => if eth_avail_r = '1' then v := std_logic_vector(eth_len_r(7 downto 0)); end if;
         when 18 => v := "0000" & std_logic_vector(eth_free_r);
         when 19 => v := std_logic_vector(eth_drops_r);
+        when 20 => v := sd_status;
         when 52 => v := CORE_ID;
         when 53 => v := "0000000" & fl_ovf;
         when 54 => v := vld(15 downto 8);

@@ -1461,6 +1461,17 @@ l17d:   lda txt_MEGA65ROM,x
         ;; serves late, or a ROM that appears, boots the machine without a reset
 k325t_retry_boot:
         jsr printmessage
+        ;; SD bus 1 (the J12 Pmod card) answered but cannot boot the machine (no FAT32 disk,
+        ;; no MEGA65.ROM): boot from bus 0 (the Rockchip's card image) instead of retrying
+        ;; bus 1 for ever.  The next reset tries the Pmod card first again.
+        lda $d680
+        bpl @k325t_wait                 ;; bit 7 = 0: bus 0 already
+        ldx #<msg_k325t_bus0
+        ldy #>msg_k325t_bus0
+        jsr printmessage
+        ldx #$01                        ;; trybus0: DEX -> 0 -> select bus 0 and reset it
+        jmp trybus0
+@k325t_wait:
         ldx #$08
 @wait:
         phx
@@ -3193,6 +3204,8 @@ msg_k325t_nocard:       !text "K325T: WAITING FOR SD CARD"
 msg_k325t_norom:        !text "K325T: MEGA65.ROM NOT FOUND, RETRYING"
                         !8 0
 msg_k325t_noconfig:     !text "K325T: NO CONFIG, USING DEFAULTS"
+                        !8 0
+msg_k325t_bus0:         !text "K325T: J12 CARD UNUSABLE, TRYING BUS 0"
                         !8 0
 msg_badformat:          !text "BAD MBR OR DOS BOOT SECTOR."
                         !8 0
