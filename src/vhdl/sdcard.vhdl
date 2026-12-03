@@ -122,7 +122,11 @@ package SdCardPckg is
       FREQ_G          : real       := 50.0;  -- Master clock frequency (MHz).
       INIT_SPI_FREQ_G : real       := 0.4;  -- Slow SPI clock freq. during initialization (MHz).
       SPI_FREQ_G      : real       := 25.0;  -- Operational SPI freq. to the SD card (MHz).
-      BLOCK_SIZE_G    : natural    := 512  -- Number of bytes in an SD card block or sector.
+      BLOCK_SIZE_G    : natural    := 512;  -- Number of bytes in an SD card block or sector.
+      -- true: CS high during the power-up clocks and for >= 8 clocks after each command
+      -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
+      -- stays low and the next command follows 2 clocks after a response
+      DESELECT_CS_G   : boolean    := false
       );
     port (
       -- Host-side interface signals.
@@ -170,7 +174,11 @@ entity SdCardCtrl is
     FREQ_G          : real       := 50.0;     -- Master clock frequency (MHz).
     INIT_SPI_FREQ_G : real       := 0.4;  -- Slow SPI clock freq. during initialization (MHz).
     SPI_FREQ_G      : real       := 25.0;  -- Operational SPI freq. to the SD card (MHz).
-    BLOCK_SIZE_G    : natural    := 512  -- Number of bytes in an SD card block or sector.
+    BLOCK_SIZE_G    : natural    := 512;  -- Number of bytes in an SD card block or sector.
+    -- true: CS high during the power-up clocks and for >= 8 clocks after each command
+    -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
+    -- stays low and the next command follows 2 clocks after a response
+    DESELECT_CS_G   : boolean    := false
     );
   port (
     -- Host-side interface signals.
@@ -257,6 +265,7 @@ begin
 
     constant NUM_INIT_CLKS_C : natural := 160;  -- Number of initialization clocks to SD card.
     variable bitCnt_v        : natural range 0 to NUM_INIT_CLKS_C;  -- Tx/Rx bit counter.
+    variable keepCs_v        : boolean := false;  -- DESELECT_CS_G: CS stays low (between multi-write blocks)
 
     constant CRC_SZ_C        : natural := 2;  -- Number of CRC bytes for read/write blocks.
     -- When reading blocks of data, get 0xFE + [DATA_BLOCK] + [CRC].
@@ -436,6 +445,9 @@ begin
             getCmdResponse_v := true;  -- Get R1 response to any commands issued to the SD card.
             if rd_i = '1' and wr_i = '1' then
               -- Flush cache
+              if DESELECT_CS_G then
+                cs_bo <= '0';             -- the card is deselected between commands
+              end if;
               addr_v  := unsigned(addr_i);  -- Store address for multi-block operations.
               bitCnt_v   := txCmd_v'length;  -- Set bit counter to the size of the command.
               txCmd_v := FLUSH_CACHE_CMD_C & addr_i & FAKE_CRC_C;  -- Use address supplied by host.
@@ -556,6 +568,8 @@ begin
                 bitCnt_v   := 2;
                 state_v    := DESELECT;
                 rtnState_v := WAIT_FOR_HOST_RW;
+                -- between the blocks of a multi-block write the card stays selected
+                keepCs_v   := write_multi = '1' and write_multi_last = '0';
               end if;
             end if;
 
@@ -649,6 +663,13 @@ begin
             -- PGS XXX Make it controllable whether we deselect card when done
             -- or not.
             cs_bo <= clear_error;
+            if DESELECT_CS_G and not keepCs_v then
+              cs_bo <= '1';
+              if bitCnt_v < 8 then
+                bitCnt_v := 8;      -- >= 8 clocks with CS high (Nec) before the next command
+              end if;
+            end if;
+            keepCs_v := false;
             mosi_o           <= '1';  -- Keep the data input of the SD card pulled high.
             state_v          := PULSE_SCLK;  -- Pulse the clock so the SD card will see the de-select.
             sclk_r           <= '0';  -- Clock is set low so the next rising edge will see the new CS and MOSI

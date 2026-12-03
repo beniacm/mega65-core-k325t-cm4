@@ -793,6 +793,9 @@ begin  -- behavioural
       );
 
   sd0: entity work.sdcardctrl
+    -- QMTech K325T: CS high during the power-up clocks and >= 8 clocks between commands (the
+    -- J12 card misreads a command that follows its R1 to CMD0 after only 2 clocks)
+    generic map (DESELECT_CS_G => target = qmtechk325t)
     port map (
       cs_bo => cs_bo,
       mosi_o => mosi_o,

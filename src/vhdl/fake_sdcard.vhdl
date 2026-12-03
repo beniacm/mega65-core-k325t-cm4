@@ -122,7 +122,8 @@ entity SdCardCtrl is
     FREQ_G          : real       := 50.0;     -- Master clock frequency (MHz).
     INIT_SPI_FREQ_G : real       := 0.4;  -- Slow SPI clock freq. during initialization (MHz).
     SPI_FREQ_G      : real       := 25.0;  -- Operational SPI freq. to the SD card (MHz).
-    BLOCK_SIZE_G    : natural    := 512  -- Number of bytes in an SD card block or sector.
+    BLOCK_SIZE_G    : natural    := 512;  -- Number of bytes in an SD card block or sector.
+    DESELECT_CS_G   : boolean    := false  -- as in sdcard.vhdl (sdcardio sets it); unused here
     );
   port (
     -- Host-side interface signals.
