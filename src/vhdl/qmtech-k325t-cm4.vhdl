@@ -221,6 +221,7 @@ architecture Behavioral of container is
   signal widget_col : std_logic_vector(7 downto 0);
   signal rk_joya, rk_joyb : std_logic_vector(4 downto 0);
   signal rk_ctrl    : std_logic_vector(7 downto 0);
+  signal rk_input_valid : std_logic;
   signal rk_active  : std_logic;
   signal rk_ctrl_s  : std_logic_vector(7 downto 0) := (others => '0');
   signal monitor_rx, widget_restore_n, widget_capslock_n : std_logic := '1';
@@ -592,7 +593,8 @@ begin
       video_diag2 => video_diag2,                 -- STATUS 64..71: raw BT1120 bus statistics
       sd_status => sd_status,                     -- STATUS 24: J12 card detect / hidden
       sd_diag => sd2_diag,                        -- STATUS 25..36: SD bus 1 logic analyser
-      spi_active => rk_active
+      spi_active => rk_active,
+      input_valid => rk_input_valid               -- $FFD71FE: keyboard state delivered
     );
 
   -- SD bus 0 = the emulator (sdemu0 above): sd_*_int, MISO straight from it.
@@ -738,6 +740,7 @@ begin
       fb_potx       => '0',
       fb_poty       => '0',
       bridge_pots   => rk_pots,                    -- 1351 mouse / paddles via the Rockchip
+      kbd_valid     => rk_input_valid,             -- HYPPO waits for the Rockchip's key state
 
       -- SD bus 0: the Rockchip's card image (sd_emu); bus 1: the J12 Pmod card.
       cs_bo  => sd_cs_int,

@@ -27,6 +27,9 @@
 --   collides-with mask (object +15) and the list mode expansion overlapping the painting,
 --   3 = list mode v3 (32-byte entries, 1023 objects, per-row buckets, circle test, pair
 --   budget, the $FFD7200 page)
+-- $FFD71FE: read only, bit 0 = the Rockchip has delivered the keyboard / joystick state since the
+--   FPGA was configured (rk_bridge: a complete INPUT frame arrived); until then the key matrix
+--   reads "no key pressed" whatever is held.  HYPPO waits for it before its boot key checks.
 -- (gs4510 snoops these writes and acts on them; the copies here are for reading back)
 -- $FFD71E0-$FFD71E3: RRB list mode diagnostic counters (16-bit, in the VIC-IV, pixel clock):
 --   $FFD71E0 write: select counter 0..31, read: the selected index
@@ -114,7 +117,8 @@ entity soft_rtc is
     col_toggle_in : in std_logic := '0';
     col_pidx_out : out unsigned(9 downto 0);
     col_pdata_in : in  unsigned(9 downto 0) := (others => '1');
-    irq_n        : out std_logic := '1'          -- collision IRQ (active low, to the CPU)
+    irq_n        : out std_logic := '1';         -- collision IRQ (active low, to the CPU)
+    kbd_valid_in : in  std_logic := '0'          -- $FFD71FE bit 0 (rk_bridge input_valid, cpuclk)
   );
 end entity;
 
@@ -191,7 +195,7 @@ begin
   -- reads: combinational onto the shared fastio bus, 'Z' when not selected
   process (cs71, cs72, fastio_read, fastio_addr, sec, min, hour, day, month, year, dow, xctl, rdma_list, obj_tab, obj_hold, diag_sel, diag_v2,
            col_cbits, col_ccount, col_any, col_pend, col_irqen, col_pidx, col_pdata_in, col_ctr, bk_fs,
-           col_budget, obj_cnt_hi) is
+           col_budget, obj_cnt_hi, kbd_valid_in) is
     variable n : integer range 0 to 31;
     variable m : integer range 0 to 127;
   begin
@@ -261,6 +265,7 @@ begin
         when x"FB" => fastio_rdata <= obj_tab(3);
         when x"FC" => fastio_rdata <= "0000000" & obj_hold;
         when x"FD" => fastio_rdata <= K325T_LEVEL;          -- feature level (read only)
+        when x"FE" => fastio_rdata <= "0000000" & kbd_valid_in;  -- keyboard state delivered
         when others => fastio_rdata <= x"00";
       end case;
     else

@@ -233,6 +233,9 @@ entity machine is
          -- pot2 y); a port whose two bytes are $FF $FF (nothing connected) keeps the values
          -- measured from fa/fb_potx/y
          bridge_pots : in std_logic_vector(31 downto 0) := (others => '1');
+         -- K325T: the Rockchip bridge has delivered the keyboard state since configuration
+         -- (soft_rtc $FFD71FE bit 0; HYPPO waits for it before its boot key checks)
+         kbd_valid : in std_logic := '0';
 
         fa_left_drain_n : out std_logic;
         fa_right_drain_n : out std_logic;
@@ -1808,6 +1811,7 @@ begin
       hyppo_rdata => hyppo_rdata,
       hyppo_address => hyppo_address,
       xctl_out => xctl, xctl2_out => xctl2,
+      kbd_valid => kbd_valid,
       xobj_out => xobj, col_budget_out => col_budget,
       diag_sel_out => rrb_diag_sel,
       diag_clr_out => rrb_diag_clr,

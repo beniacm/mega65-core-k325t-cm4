@@ -410,6 +410,7 @@ entity iomapper is
     colourram_at_dc00 : in std_logic;
     xctl_out : out unsigned(7 downto 0) := (others => '0');  -- K325T extension control
     xctl2_out : out unsigned(7 downto 0) := (others => '0'); -- K325T XCTL2 ($FFD71F1)
+    kbd_valid : in std_logic := '0';  -- K325T: the Rockchip has sent the keyboard state ($FFD71FE)
     xobj_out : out unsigned(30 downto 0) := (others => '0');  -- K325T list mode v3 registers
     col_budget_out : out unsigned(15 downto 0) := (others => '0');  -- collision pair budget
     diag_sel_out : out unsigned(4 downto 0) := (others => '0');  -- K325T list mode diagnostics
@@ -1406,7 +1407,8 @@ begin
         col_bits_in => col_bits_in, col_count_in => col_count_in, col_toggle_in => col_toggle_in,
         col_trunc_in => col_trunc_in, bk_full_in => bk_full_in,
         col_pidx_out => col_pidx_out, col_pdata_in => col_pdata_in,
-        irq_n => rtc_irq);
+        irq_n => rtc_irq,
+        kbd_valid_in => kbd_valid);
   end generate;
 
   -- XXX I2C bus of the MEGAphone R4 is currently disabled, as it is tied to

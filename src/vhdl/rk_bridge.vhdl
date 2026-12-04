@@ -144,7 +144,10 @@ entity rk_bridge is
     eth_rx_push    : out std_logic;
     eth_rx_len     : out unsigned(10 downto 0);
     -- activity
-    spi_active     : out std_logic
+    spi_active     : out std_logic;
+    -- (cpuclk domain) '1' once a complete INPUT frame (up to matrix column 8) has arrived since
+    -- configuration: the keyboard / joystick state above is the Rockchip's, not the reset zeros
+    input_valid    : out std_logic
   );
 end entity;
 
@@ -279,6 +282,7 @@ architecture rtl of rk_bridge is
   signal joyb_r  : std_logic_vector(4 downto 0) := (others => '0');
   signal mat     : mat_t := (others => (others => '0'));
   signal pots_r  : std_logic_vector(31 downto 0) := (others => '1');
+  signal in_seen : std_logic := '0';      -- an INPUT frame reached byte 12 (col8) since configuration
 
   -- configuration flash pass-through (0x50): frame = 0x50, len_hi, len_lo, len data bytes,
   -- then 2 pad bytes; the flash's answer to data byte k comes back in frame byte k + 5.
@@ -308,11 +312,12 @@ architecture rtl of rk_bridge is
   signal ctrl_c1, ctrl_c2 : std_logic_vector(7 downto 0) := (others => '0');
   signal joya_c1, joya_c2, joyb_c1, joyb_c2 : std_logic_vector(4 downto 0) := (others => '0');
   signal pots_c1, pots_c2, pots_c : std_logic_vector(31 downto 0) := (others => '1');
+  signal in_seen_c : std_logic_vector(1 downto 0) := "00";
 
   attribute ASYNC_REG : string;
   attribute ASYNC_REG of rd_req_s, wr_req_s, inited_s, rd_ready_c, rd_error_c,
     wr_ack_c, mon_rx_c, mat_c1, mat_c2, ctrl_c1, ctrl_c2, joya_c1, joya_c2,
-    joyb_c1, joyb_c2, pots_c1, pots_c2, sck_s, cs_s, mosi_s, act_c1, act_c2 : signal is "TRUE";
+    joyb_c1, joyb_c2, pots_c1, pots_c2, in_seen_c, sck_s, cs_s, mosi_s, act_c1, act_c2 : signal is "TRUE";
 
 begin
 
@@ -336,6 +341,8 @@ begin
       ctrl_c1 <= ctrl_r; ctrl_c2 <= ctrl_c1;
       joya_c1 <= joya_r; joya_c2 <= joya_c1;
       joyb_c1 <= joyb_r; joyb_c2 <= joyb_c1;
+      -- the matrix copies run through the same two stages, so once this is '1' they hold the frame
+      in_seen_c <= in_seen_c(0) & in_seen;
       -- multi-bit value: take it only once two successive samples agree (no torn bytes)
       pots_c1 <= pots_r; pots_c2 <= pots_c1;
       if pots_c2 = pots_c1 then
@@ -352,6 +359,7 @@ begin
   joya        <= joya_c2;
   joyb        <= joyb_c2;
   pots        <= pots_c;
+  input_valid <= in_seen_c(1);
   -- The keymapper samples the column combinationally while it scans
   -- (a registered lookup shifts every key one column up).
   matrix_col  <= not mat_c2(matrix_col_idx) when matrix_col_idx <= 8 else (others => '1');
@@ -790,7 +798,9 @@ begin
                   when 1 => ctrl_r <= rxb;
                   when 2 => joya_r <= rxb(4 downto 0);
                   when 3 => joyb_r <= rxb(4 downto 0);
-                  when 4 to 12 => mat(to_integer(bidx) - 4) <= rxb;
+                  when 4 to 11 => mat(to_integer(bidx) - 4) <= rxb;
+                  when 12 => mat(8) <= rxb;
+                             in_seen <= '1';
                   when 13 => pots_r(31 downto 24) <= rxb;   -- pot1 x
                   when 14 => pots_r(23 downto 16) <= rxb;   -- pot1 y
                   when 15 => pots_r(15 downto 8)  <= rxb;   -- pot2 x
