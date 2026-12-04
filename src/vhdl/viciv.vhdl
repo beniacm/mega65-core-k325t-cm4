@@ -577,6 +577,9 @@ architecture Behavioral of viciv is
   signal debug_pixel_red : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_pixel_green : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_pixel_blue : unsigned(7 downto 0) := to_unsigned(0,8);
+  -- cfg_px_sync (K325T): the CPU reads the debug pixel (pixel clock) through a cpuclock copy
+  signal debug_pixel_red_c, debug_pixel_green_c, debug_pixel_blue_c : unsigned(7 downto 0) := to_unsigned(0,8);
+  signal debug_pixel_red_r, debug_pixel_green_r, debug_pixel_blue_r : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_channel_select : std_logic_vector(1 downto 0) := "00";
   signal debug_screen_ram_buffer_address : unsigned(9 downto 0) := to_unsigned(0,10);
   signal debug_raster_buffer_read_address : unsigned(7 downto 0) := to_unsigned(0,8);
@@ -664,6 +667,8 @@ architecture Behavioral of viciv is
   signal fullcolour_mcm : std_logic := '0';
   -- -- Extended background colour mode (reduces charset to 64 entries)
   signal extended_background_mode : std_logic := '0';
+  signal extended_background_mode_px : std_logic := '0';  -- cfg_px_sync copy
+  signal extended_background_mode_p  : std_logic := '0';
 
   -- Border dimensions
   -- DEBUG: No top or left borders on power up to make ghdl simulation of frame
@@ -1765,8 +1770,8 @@ begin
           sprite_y_adjust,reg_alpha_delay,sprite_alpha_blend_value,sprite_alpha_blend_enables,
           sprite_v400s,sprite_v400_msbs,sprite_v400_super_msbs,vicii_raster_compare,
           sprite_continuous_pointer_monitoring,display_row_count,bitplane_bank_select,
-          hypervisor_mode,debug_channel_select,hyper_data_counter,debug_pixel_red,
-          debug_pixel_green,debug_pixel_blue,debug_x,debug_y,bug_compat_mode,
+          hypervisor_mode,debug_channel_select,hyper_data_counter,debug_pixel_red_r,
+          debug_pixel_green_r,debug_pixel_blue_r,debug_x,debug_y,bug_compat_mode,
           reg_mono,upscale_enable_int,enable_raster_delay,reg_char_y16
           ) is
     variable bitplane_number : integer;
@@ -2442,10 +2447,10 @@ begin
           if hypervisor_mode='0' then
             case debug_channel_select is
               when "00" => fastio_rdata <= std_logic_vector(hyper_data_counter(7 downto 0));
-              when "01" => fastio_rdata <= std_logic_vector(debug_pixel_red);
-              when "10" => fastio_rdata <= std_logic_vector(debug_pixel_green);
-              when "11" => fastio_rdata <= std_logic_vector(debug_pixel_blue);
-              when others => fastio_rdata <= std_logic_vector(debug_pixel_blue);
+              when "01" => fastio_rdata <= std_logic_vector(debug_pixel_red_r);
+              when "10" => fastio_rdata <= std_logic_vector(debug_pixel_green_r);
+              when "11" => fastio_rdata <= std_logic_vector(debug_pixel_blue_r);
+              when others => fastio_rdata <= std_logic_vector(debug_pixel_blue_r);
             end case;
           else
             -- In hypervisor mode, allow read-back of the debug crosshair positions
@@ -5018,7 +5023,7 @@ begin
             -- Handle extended background colour mode here if required.
             glyph_number(12 downto 8) <= "00000";
             glyph_number(5 downto 0) <= screen_ram_buffer_dout(5 downto 0);
-            if extended_background_mode='1' then
+            if extended_background_mode_p='1' then
               background_colour_select <= screen_ram_buffer_dout(7 downto 6);
             else
               background_colour_select <= "00";
@@ -5608,12 +5613,12 @@ begin
           if paint_ready='1'
              or (fp_line = '1' and p_last and glyph_goto = '0'
                  and (glyph_full_colour = '1'
-                      or (multicolour_mode_p = '0' and extended_background_mode = '0')))
+                      or (multicolour_mode_p = '0' and extended_background_mode_p = '0')))
              -- (4 px mode: a GOTOX -- and a full-colour or plain mono glyph -- as soon as the
              -- painter is in Idle, one cycle before paint_ready: its last write is out)
              or (qd and fp_line = '1' and paint_fsm_state = Idle
                  and (glyph_goto = '1' or glyph_full_colour = '1'
-                      or (multicolour_mode_p = '0' and extended_background_mode = '0'))) then
+                      or (multicolour_mode_p = '0' and extended_background_mode_p = '0'))) then
             paint_from_charrom <= character_data_from_rom;
             report "character rom address set to $" & to_hstring(glyph_data_address(11 downto 0)) severity note;
             -- Tell painter whether to flip horizontally or not.
@@ -5701,7 +5706,7 @@ begin
             else
               report "LEGACY: Dispatching normal due to glyph_full_colour = 0"
                 & ", paint_ready=" & std_logic'image(paint_ready);
-              if multicolour_mode_p='0' and extended_background_mode='0' then
+              if multicolour_mode_p='0' and extended_background_mode_p='0' then
                 -- Mono mode
                 if text_mode_p='1' then
                   paint_foreground <= glyph_colour;
@@ -5715,7 +5720,7 @@ begin
                 -- Multicolour mode
                 paint_background <= screen_colour;
                 if text_mode_p='1' then
-                  if extended_background_mode='1' then
+                  if extended_background_mode_p='1' then
                     -- Illegal video mode that shows all black
                     paint_background <= x"00";
                     paint_mc1 <= x"00";
@@ -5736,7 +5741,7 @@ begin
                     paint_mc2 <= multi1_colour;
                   end if;
                 else
-                  if extended_background_mode='1' then
+                  if extended_background_mode_p='1' then
                     -- Illegal video mode that shows all black
                     paint_background <= x"00";
                     paint_mc1 <= x"00";
@@ -5756,7 +5761,7 @@ begin
                   -- Really do low-res multi-colour
                   paint_fsm_state <= PaintMultiColour;
                 end if;
-              elsif extended_background_mode='1' then
+              elsif extended_background_mode_p='1' then
                 -- ECM (extended colour mode)
                 if text_mode_p='1' then
                   paint_foreground <= glyph_colour;
@@ -6077,7 +6082,7 @@ begin
           when D0 =>
             n_glyph_number(12 downto 8) <= "00000";
             n_glyph_number(5 downto 0) <= screen_ram_buffer_dout(5 downto 0);
-            if extended_background_mode='1' then
+            if extended_background_mode_p='1' then
               n_bg_select <= screen_ram_buffer_dout(7 downto 6);
             else
               n_bg_select <= "00";
@@ -7190,8 +7195,23 @@ begin
         multicolour_mode_px <= multicolour_mode;
         sprite_continuous_pointer_monitoring_px <= sprite_continuous_pointer_monitoring;
         colour_ram_base_px <= colour_ram_base;
+        extended_background_mode_px <= extended_background_mode;
     end if;
   end process;
+  -- debug pixel read-back ($D04D-F style debug registers) from a cpuclock copy: the value is a
+  -- snapshot of the pixel at debug_x/debug_y, latched by the pixel logic; the CPU sees it one CPU
+  -- cycle later than before
+  dbgpx: process (cpuclock) is
+  begin
+    if rising_edge(cpuclock) then
+      debug_pixel_red_c <= debug_pixel_red; debug_pixel_green_c <= debug_pixel_green;
+      debug_pixel_blue_c <= debug_pixel_blue;
+    end if;
+  end process;
+  debug_pixel_red_r <= debug_pixel_red_c when cfg_px_sync else debug_pixel_red;
+  debug_pixel_green_r <= debug_pixel_green_c when cfg_px_sync else debug_pixel_green;
+  debug_pixel_blue_r <= debug_pixel_blue_c when cfg_px_sync else debug_pixel_blue;
+  extended_background_mode_p <= extended_background_mode_px when cfg_px_sync else extended_background_mode;
   rrb_wraparound_allowed_p <= rrb_wraparound_allowed_px when cfg_px_sync else rrb_wraparound_allowed;
   bitplanes_x_start_p <= bitplanes_x_start_px when cfg_px_sync else bitplanes_x_start;
   bitplane_enables_p <= bitplane_enables_px when cfg_px_sync else bitplane_enables;

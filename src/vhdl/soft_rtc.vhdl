@@ -152,6 +152,9 @@ architecture rtl of soft_rtc is
   signal col_any, col_pend, col_irqen, col_ctr : std_logic := '0';
   signal bk_fs          : std_logic_vector(1 downto 0) := "00";
   signal col_pidx       : unsigned(9 downto 0) := (others => '0');
+  -- the collision partner answer (pixel clock register in rrb_list_expander) taken into this
+  -- clock before the read mux, so the pixel -> CPU crossing carries no logic
+  signal col_pdata_q    : unsigned(9 downto 0) := (others => '1');
 
   -- BCD + 1 (no range check)
   function bcd_inc(v : unsigned(7 downto 0)) return unsigned is
@@ -194,7 +197,7 @@ begin
 
   -- reads: combinational onto the shared fastio bus, 'Z' when not selected
   process (cs71, cs72, fastio_read, fastio_addr, sec, min, hour, day, month, year, dow, xctl, rdma_list, obj_tab, obj_hold, diag_sel, diag_v2,
-           col_cbits, col_ccount, col_any, col_pend, col_irqen, col_pidx, col_pdata_in, col_ctr, bk_fs,
+           col_cbits, col_ccount, col_any, col_pend, col_irqen, col_pidx, col_pdata_q, col_ctr, bk_fs,
            col_budget, obj_cnt_hi, kbd_valid_in) is
     variable n : integer range 0 to 31;
     variable m : integer range 0 to 127;
@@ -210,10 +213,10 @@ begin
           when x"83" => fastio_rdata <= "000000" & col_pidx(9 downto 8);
           when x"84" =>
             if col_cbits(to_integer(col_pidx)) = '0' then fastio_rdata <= x"FF";
-            else fastio_rdata <= col_pdata_in(7 downto 0); end if;
+            else fastio_rdata <= col_pdata_q(7 downto 0); end if;
           when x"85" =>
             if col_cbits(to_integer(col_pidx)) = '0' then fastio_rdata <= x"03";
-            else fastio_rdata <= "000000" & col_pdata_in(9 downto 8); end if;
+            else fastio_rdata <= "000000" & col_pdata_q(9 downto 8); end if;
           when x"86" => fastio_rdata <= col_ccount(7 downto 0);
           when x"87" => fastio_rdata <= "000000" & col_ccount(9 downto 8);
           when x"88" => fastio_rdata <= col_budget(7 downto 0);
@@ -235,10 +238,10 @@ begin
         when x"C0" => fastio_rdata <= col_pend & "00000" & col_irqen & col_any;
         when x"C1" => fastio_rdata <= col_pidx(7 downto 0);
         when x"C2" =>
-          if col_cbits(to_integer(col_pidx)) = '0' or col_pdata_in(9 downto 8) /= "00" then
+          if col_cbits(to_integer(col_pidx)) = '0' or col_pdata_q(9 downto 8) /= "00" then
             fastio_rdata <= x"FF";
           else
-            fastio_rdata <= col_pdata_in(7 downto 0);
+            fastio_rdata <= col_pdata_q(7 downto 0);
           end if;
         when x"C3" =>
           if col_ccount > 255 then fastio_rdata <= x"FF";
@@ -300,6 +303,7 @@ begin
         obj_hold <= fastio_wdata(0);
       end if;
       diag_v1 <= diag_val_in; diag_v2 <= diag_v1;
+      col_pdata_q <= col_pdata_in;
       -- collisions: a new result (the pixel-clock side toggles after copying it into its read
       -- buffer, which then stays stable for the rest of the frame)
       col_ts <= col_ts(1 downto 0) & col_toggle_in;
