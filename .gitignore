@@ -157,3 +157,4 @@ vivado/qmtech-k325t-cm4.gen/
 src/vhdl/shadowram-no-attic.vhdl
 src/vhdl/shadowram-attic.vhdl
 src/vhdl/shadowram-k325t-lo.vhdl
+src/vhdl/shadowram-k325t-lo.setting

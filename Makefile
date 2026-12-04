@@ -1178,12 +1178,19 @@ $(VHDLSRCDIR)/shadowram-attic.vhdl:	$(TOOLDIR)/mempacker/mempacker_new $(SDCARD_
 
 # QMTech K325T: 1 MB chip RAM.  chipram_k325t.vhdl (entity shadowram) wraps the generated
 # 384 KB (shadowram_lo, split into four byte lanes for the VIC-IV's 32-bit read) and adds 640 KB
-# of plain block RAM.  Not pre-loaded by default: the K325T's HYPPO boots from the card only (no
-# flash menu, onboarding or OpenROM fallback on this target), and the image cost ~430 KB of the
-# 8 MB flash slot.  K325T_CHIPRAM_PRELOAD = 1 brings upstream's pre-loaded image back.
-K325T_CHIPRAM_PRELOAD ?= 0
-$(VHDLSRCDIR)/shadowram-k325t-lo.vhdl:	$(VHDLSRCDIR)/shadowram-no-attic.vhdl $(SRCDIR)/tools/k325t_chipram_lanes.py Makefile
-	python3 $(SRCDIR)/tools/k325t_chipram_lanes.py $< $@ $(if $(filter 1,$(K325T_CHIPRAM_PRELOAD)),,--empty)
+# of plain block RAM.  What is pre-loaded (K325T_CHIPRAM_PRELOAD); the K325T's HYPPO boots from the
+# card only (no flash menu, onboarding or OpenROM fallback on this target):
+#   openrom (default): only OpenROM at $20000-$3FFFF, which the boot utility menu (ALT or both
+#           SHIFTs at reset: CONFIGURE, FDISK+FORMAT, KEYBOARD TEST) runs on (one lane bank of 3);
+#   0     : nothing (HYPPO then offers no utility menu);
+#   1     : upstream's whole image -- does not fit the 8 MB flash slot (8,390,228 bytes, 2026-12-04).
+# The setting is kept in shadowram-k325t-lo.setting, so changing it regenerates the image.
+K325T_CHIPRAM_PRELOAD ?= openrom
+K325T_LANES_ARGS = $(if $(filter 1,$(K325T_CHIPRAM_PRELOAD)),,$(if $(filter openrom,$(K325T_CHIPRAM_PRELOAD)),--only 20000-3FFFF,--empty))
+$(VHDLSRCDIR)/shadowram-k325t-lo.setting: FORCE
+	@echo "$(K325T_LANES_ARGS)" | cmp -s - $@ || echo "$(K325T_LANES_ARGS)" > $@
+$(VHDLSRCDIR)/shadowram-k325t-lo.vhdl:	$(VHDLSRCDIR)/shadowram-no-attic.vhdl $(SRCDIR)/tools/k325t_chipram_lanes.py Makefile $(VHDLSRCDIR)/shadowram-k325t-lo.setting
+	python3 $(SRCDIR)/tools/k325t_chipram_lanes.py $< $@ $(K325T_LANES_ARGS)
 
 $(VHDLSRCDIR)/shadowram-cpusim.vhdl:	$(TOOLDIR)/mempacker/mempacker_new $(UTILDIR)/cpusim.prg
 	mkdir -p $(SDCARD_DIR)
