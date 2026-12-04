@@ -1339,13 +1339,16 @@ $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc 
 # more cycle), so its 40.5 MHz build is a regression twin for testing, not a release candidate.
 # K325T_IMPL: default (Vivado defaults, as before) or extratiming (opt_design Explore, place_design
 # ExtraTimingOpt, phys_opt_design / route_design / post-route phys_opt_design AggressiveExplore:
-# the flow that closed timing at 54 MHz).  K325T_THREADS: Vivado threads per step (empty = default).
-# The three settings are kept in vivado/qmtech-k325t-cm4-radxacm3.setting; changing one regenerates
+# the flow that closed timing at 54 MHz).  K325T_PLACE: the placer directive of the extratiming flow
+# (default ExtraTimingOpt; e.g. Explore, ExtraPostPlacementOpt, EarlyBlockPlacement -- the result
+# changes with the netlist, so try a few when a build misses).  K325T_THREADS: Vivado threads per
+# step (empty = default).  The settings are kept in vivado/qmtech-k325t-cm4-radxacm3.setting; changing one regenerates
 # the project.  54 MHz build: make K325T_CPU_HZ=54000000 K325T_IMPL=extratiming bin/qmtech-k325t-cm4-radxacm3.bit
 K325T_CPU_HZ ?= 40500000
 K325T_IMPL ?= default
+K325T_PLACE ?= ExtraTimingOpt
 K325T_THREADS ?=
-K325T_SETTING = cpu_hz=$(K325T_CPU_HZ) impl=$(K325T_IMPL) threads=$(K325T_THREADS)
+K325T_SETTING = cpu_hz=$(K325T_CPU_HZ) impl=$(K325T_IMPL) place=$(K325T_PLACE) threads=$(K325T_THREADS)
 vivado/qmtech-k325t-cm4-radxacm3.setting: FORCE
 	@echo "$(K325T_SETTING)" | cmp -s - $@ || echo "$(K325T_SETTING)" > $@
 vivado/qmtech-k325t-cm4-radxacm3_gen.tcl:	vivado/qmtech-k325t-cm4_gen.tcl $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
@@ -1358,7 +1361,7 @@ vivado/qmtech-k325t-cm4-radxacm3_impl.tcl:	vivado/qmtech-k325t-cm4_impl.tcl Make
 	  sed -i 's|^launch_runs synth_1|foreach r [get_runs] { foreach st {SYNTH_DESIGN OPT_DESIGN PLACE_DESIGN PHYS_OPT_DESIGN ROUTE_DESIGN POST_ROUTE_PHYS_OPT_DESIGN} { catch {set_property STEPS.$$st.TCL.PRE [file normalize vivado/qmtech-k325t-cm4-radxacm3_threads.tcl] $$r} } }\nlaunch_runs synth_1|' $@; \
 	fi
 	if [ "$(K325T_IMPL)" = extratiming ]; then \
-	  sed -i 's|^launch_runs impl_1|set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]\nset_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraTimingOpt [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nlaunch_runs impl_1|' $@; \
+	  sed -i 's|^launch_runs impl_1|set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]\nset_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $(K325T_PLACE) [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nlaunch_runs impl_1|' $@; \
 	fi
 $(BINDIR)/qmtech-k325t-cm4-radxacm3.bit:	vivado/qmtech-k325t-cm4-radxacm3_impl.tcl
 
