@@ -22,6 +22,13 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity shadowram is
+  generic (
+    -- K325T experiment C: the mid / hi banks ($60000-$FFFFF) take port A's address, write enable
+    -- and write data from registers (one cycle later), so only the 384 KB lo part hangs on the
+    -- CPU's combinational address.  Their read data comes on doa_mh two cycles after the address
+    -- (the CPU waits one cycle for it); writes need no wait.  false = as before.
+    MIDHI_REG : boolean := false
+    );
   port (ClkA : in std_logic;
         addressa : in integer range 0 to 1048575;
         wea : in std_logic;
@@ -32,7 +39,8 @@ entity shadowram is
         ClkB : in std_logic;
         addressb : in unsigned(19 downto 0);
         dob : out unsigned(7 downto 0);
-        dob32 : out unsigned(31 downto 0)       -- K325T: the aligned word at addressb(19:2)
+        dob32 : out unsigned(31 downto 0);      -- K325T: the aligned word at addressb(19:2)
+        doa_mh : out unsigned(7 downto 0)        -- MIDHI_REG: mid / hi read data (address 2 cycles back)
         );
 end shadowram;
 
@@ -51,6 +59,15 @@ architecture rtl of shadowram is
   signal hbank_a, hbank_b : unsigned(1 downto 0) := "00";       -- registered: hi bank
   signal sel_a, sel_b : std_logic_vector(1 downto 0) := "00";   -- registered: 00 lo, 01 mid, 1x hi
   signal byte_a, byte_b : unsigned(1 downto 0) := "00";         -- registered lane of the byte
+  -- MIDHI_REG: port A of the mid / hi banks, registered
+  signal mh_aa : unsigned(19 downto 0) := (others => '0');
+  signal mh_we : std_logic := '0';
+  signal mh_dia : unsigned(7 downto 0) := x"00";
+  signal pa : unsigned(19 downto 0);           -- the mid / hi banks' port-A address
+  signal pwe : std_logic;
+  signal pdia : unsigned(7 downto 0);
+  signal sel_mh : std_logic_vector(1 downto 0) := "00";
+  signal byte_mh, hbank_mh : unsigned(1 downto 0) := "00";
   -- Port A's address reaches every block RAM of the 1 MB (about 256 RAMB36 spread over the
   -- whole device) straight from the CPU's combinational address logic: let synthesis replicate
   -- the last LUT of each address bit so that each copy drives a group of nearby block RAMs.
@@ -89,10 +106,10 @@ begin
     process (ClkA)
     begin
       if rising_edge(ClkA) then
-        if wea /= '0' and region(aa) = "01" and aa(1 downto 0) = to_unsigned(l, 2) then
-          midl(to_integer(aa(16 downto 2))) := dia;
+        if pwe /= '0' and region(pa) = "01" and pa(1 downto 0) = to_unsigned(l, 2) then
+          midl(to_integer(pa(16 downto 2))) := pdia;
         end if;
-        mid_qa(l) <= midl(to_integer(aa(16 downto 2)));
+        mid_qa(l) <= midl(to_integer(pa(16 downto 2)));
       end if;
     end process;
     process (ClkB)
@@ -108,11 +125,11 @@ begin
       process (ClkA)
       begin
         if rising_edge(ClkA) then
-          if wea /= '0' and aa(19) = '1' and aa(18 downto 17) = to_unsigned(k, 2)
-             and aa(1 downto 0) = to_unsigned(l, 2) then
-            hil(to_integer(aa(16 downto 2))) := dia;
+          if pwe /= '0' and pa(19) = '1' and pa(18 downto 17) = to_unsigned(k, 2)
+             and pa(1 downto 0) = to_unsigned(l, 2) then
+            hil(to_integer(pa(16 downto 2))) := pdia;
           end if;
-          hi_qqa(k)(l) <= hil(to_integer(aa(16 downto 2)));
+          hi_qqa(k)(l) <= hil(to_integer(pa(16 downto 2)));
         end if;
       end process;
       process (ClkB)
@@ -122,7 +139,7 @@ begin
         end if;
       end process;
     end generate;
-    hi_qa(l) <= hi_qqa(to_integer(hbank_a))(l);
+    hi_qa(l) <= hi_qqa(to_integer(hbank_mh))(l) when MIDHI_REG else hi_qqa(to_integer(hbank_a))(l);
     hi_qb(l) <= hi_qqb(to_integer(hbank_b))(l);
   end generate;
 
@@ -139,7 +156,21 @@ begin
     end if;
   end process;
 
-  doa <= hi_qa(to_integer(byte_a)) when sel_a(1) = '1' else mid_qa(to_integer(byte_a)) when sel_a(0) = '1' else lo_doa;
+  pa   <= mh_aa when MIDHI_REG else aa;
+  pwe  <= mh_we when MIDHI_REG else wea;
+  pdia <= mh_dia when MIDHI_REG else dia;
+  process (ClkA)
+  begin
+    if rising_edge(ClkA) then
+      mh_aa <= aa; mh_dia <= dia;
+      if region(aa) /= "00" then mh_we <= wea; else mh_we <= '0'; end if;
+      -- output select of the mid / hi read issued from mh_aa (data valid one cycle later)
+      sel_mh <= region(mh_aa); byte_mh <= mh_aa(1 downto 0); hbank_mh <= mh_aa(18 downto 17);
+    end if;
+  end process;
+  doa_mh <= hi_qa(to_integer(byte_mh)) when sel_mh(1) = '1' else mid_qa(to_integer(byte_mh));
+  doa <= lo_doa when MIDHI_REG
+         else hi_qa(to_integer(byte_a)) when sel_a(1) = '1' else mid_qa(to_integer(byte_a)) when sel_a(0) = '1' else lo_doa;
   dob <= hi_qb(to_integer(byte_b)) when sel_b(1) = '1' else mid_qb(to_integer(byte_b)) when sel_b(0) = '1' else lo_dob;
   dob32 <= hi_qb(3) & hi_qb(2) & hi_qb(1) & hi_qb(0) when sel_b(1) = '1'
            else mid_qb(3) & mid_qb(2) & mid_qb(1) & mid_qb(0) when sel_b(0) = '1'

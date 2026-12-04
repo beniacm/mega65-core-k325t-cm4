@@ -358,6 +358,14 @@ architecture Behavioural of gs4510 is
   signal shadow_address_next : integer range 0 to 1048575 := 0;
 
   signal shadow_rdata : unsigned(7 downto 0)  := (others => '0');
+  -- K325T experiment C: mid / hi chip RAM ($60000-$FFFFF) behind registered port-A inputs: its
+  -- read data (shadow_mh_rdata) arrives one cycle later, so CPU / DMA reads there take one wait
+  -- state; the background (audio) DMA takes it one cycle later too.  Writes: no change.
+  constant MIDHI_REG : boolean := (target = qmtechk325t);
+  signal shadow_mh_rdata : unsigned(7 downto 0) := (others => '0');
+  signal bg_rdata : unsigned(7 downto 0);
+  signal pend_mh : std_logic := '0';
+  signal is_pending_dma_access_lower_latched_last2 : std_logic := '0';
   signal shadow_wdata : unsigned(7 downto 0)  := (others => '0');
   signal shadow_wdata_next : unsigned(7 downto 0)  := (others => '0');
   signal shadow_write_count : unsigned(7 downto 0)  := (others => '0');
@@ -925,7 +933,8 @@ architecture Behavioural of gs4510 is
     SlowRAM,                -- 0x08
     SlowRAMPreFetch,        -- 0x09
     CharROM,                -- 0x0a
-    Unmapped                -- 0x0b
+    Unmapped,               -- 0x0b
+    ShadowMH                -- 0x0c  K325T: mid / hi chip RAM, one wait state (MIDHI_REG)
     );
 
   signal read_source : memory_source;
@@ -1692,7 +1701,7 @@ begin
   end generate;
   -- QMTech K325T: chipram_k325t.vhdl, with the VIC-IV's 32-bit word read
   shadowram_k325t: if chipram_1mb = '1' generate
-  shadowram0 : entity work.shadowram port map (
+  shadowram0 : entity work.shadowram generic map (MIDHI_REG => MIDHI_REG) port map (
     clkA      => clock,
     addressa  => shadow_address_next,
     wea       => shadow_write_next,
@@ -1703,7 +1712,8 @@ begin
     clkB      => chipram_clk,
     addressb  => chipram_address,
     dob       => chipram_dataout,
-    dob32     => chipram_dataout32
+    dob32     => chipram_dataout32,
+    doa_mh    => shadow_mh_rdata
     );
   end generate;
 
@@ -2291,6 +2301,13 @@ begin
           wait_states_non_zero <= '0';
           proceed <= '1';
         else
+          wait_states_non_zero <= '1';
+          proceed <= '0';
+        end if;
+        if MIDHI_REG and (long_address(19) = '1' or long_address(18 downto 17) = "11") then
+          -- mid / hi: data from shadow_mh_rdata after one wait state
+          read_source <= ShadowMH;
+          wait_states <= x"01";
           wait_states_non_zero <= '1';
           proceed <= '0';
         end if;
@@ -3228,6 +3245,8 @@ begin
         when Shadow =>
           report "reading from shadow RAM" severity note;
           return shadow_rdata;
+        when ShadowMH =>
+          return shadow_mh_rdata;
         when ColourRAM =>
           report "reading colour RAM fastio byte $" & to_hstring(fastio_colour_ram_rdata) severity note;
           return unsigned(fastio_colour_ram_rdata);
@@ -4456,11 +4475,22 @@ begin
       last_pending_dma_target <= pending_dma_target;
       --      last_pending_dma_target2 <= last_pending_dma_target;
       is_pending_dma_access_lower_latched_last <= is_pending_dma_access_lower_latched;
-      if is_pending_dma_access_lower_latched_last='1'
-        and last_pending_dma_target = pending_dma_target
+      -- MIDHI_REG: a mid / hi sample byte is valid one cycle later (shadow_mh_rdata)
+      last_pending_dma_target2 <= last_pending_dma_target;
+      is_pending_dma_access_lower_latched_last2 <= is_pending_dma_access_lower_latched_last;
+      if MIDHI_REG and (pending_dma_address(19) = '1' or pending_dma_address(18 downto 17) = "11") then
+        pend_mh <= '1';
+      else
+        pend_mh <= '0';
+      end if;
+      if ((pend_mh = '0' and is_pending_dma_access_lower_latched_last='1'
+           and last_pending_dma_target = pending_dma_target)
+          or (pend_mh = '1' and is_pending_dma_access_lower_latched_last2='1'
+              and last_pending_dma_target = pending_dma_target
+              and last_pending_dma_target2 = pending_dma_target))
         -- and last_pending_dma_target2 = last_pending_dma_target
         and pending_dma_target /= 0 then
-        report "BACKGROUNDDMA: Read byte $" & to_hstring(shadow_rdata) & " for target " & integer'image(pending_dma_target)
+        report "BACKGROUNDDMA: Read byte $" & to_hstring(bg_rdata) & " for target " & integer'image(pending_dma_target)
           & " from address $" & to_hstring(pending_dma_address);
         pending_dma_target <= 0 ;
         report "BACKGROUNDDMA: Set target to 0";
@@ -4474,22 +4504,22 @@ begin
           when 0 => -- no pending job
             null;
           when 1 | 3 | 5 | 7  => -- Audio DMA LSB
-            audio_dma_current_value((pending_dma_target - 1)/2)(7 downto 0) <= signed(shadow_rdata);
+            audio_dma_current_value((pending_dma_target - 1)/2)(7 downto 0) <= signed(bg_rdata);
           when 2 | 4 | 6 | 8 => -- Audio DMA MSB
             if audio_dma_sample_width((pending_dma_target - 1)/2) = "00" then
               -- Lower nybl
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(shadow_rdata(2 downto 0));
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(bg_rdata(2 downto 0));
               audio_dma_current_value((pending_dma_target - 1)/2)(11 downto 0) <= (others => '0');
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(3) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(3) xor audio_dma_signed((pending_dma_target - 1)/2);
             elsif audio_dma_sample_width((pending_dma_target - 1)/2) = "01" then
               -- Upper nybl
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(shadow_rdata(6 downto 4));
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(bg_rdata(6 downto 4));
               audio_dma_current_Value((pending_dma_target - 1)/2)(11 downto 0) <= (others => '0');
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
             else
               -- 8 or 16 bit sample
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 8) <= signed(shadow_rdata(6 downto 0));
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 8) <= signed(bg_rdata(6 downto 0));
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
             end if;
             audio_dma_sample_valid((pending_dma_target - 1)/2) <= '1';
             audio_dma_pending_msb((pending_dma_target - 1)/2) <= '0';
@@ -10574,12 +10604,16 @@ begin
 
   end process;
 
+  bg_rdata <= shadow_mh_rdata when pend_mh = '1' else shadow_rdata;
+
   -- read_data input mux
-  process (read_source, shadow_rdata, slow_prefetch_data, read_data_copy)
+  process (read_source, shadow_rdata, shadow_mh_rdata, slow_prefetch_data, read_data_copy)
   begin
     if(read_source = Shadow) then
       report "read_data from shadow";
       read_data <= shadow_rdata;
+    elsif read_source = ShadowMH then
+      read_data <= shadow_mh_rdata;
     elsif read_source = SlowRAMPrefetch then
       report "read_data from SlowRAMPrefetch";
       read_data <= slow_prefetch_data;
