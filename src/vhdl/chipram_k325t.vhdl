@@ -51,6 +51,12 @@ architecture rtl of shadowram is
   signal hbank_a, hbank_b : unsigned(1 downto 0) := "00";       -- registered: hi bank
   signal sel_a, sel_b : std_logic_vector(1 downto 0) := "00";   -- registered: 00 lo, 01 mid, 1x hi
   signal byte_a, byte_b : unsigned(1 downto 0) := "00";         -- registered lane of the byte
+  -- Port A's address reaches every block RAM of the 1 MB (about 256 RAMB36 spread over the
+  -- whole device) straight from the CPU's combinational address logic: let synthesis replicate
+  -- the last LUT of each address bit so that each copy drives a group of nearby block RAMs.
+  attribute max_fanout : integer;
+  attribute max_fanout of aa : signal is 24;
+  attribute max_fanout of lo_addr : signal is 24;
 
   function region(a : unsigned(19 downto 0)) return std_logic_vector is
   begin
