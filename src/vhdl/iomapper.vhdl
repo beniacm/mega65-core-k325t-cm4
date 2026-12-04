@@ -703,7 +703,9 @@ begin
 
   access0: block
   begin
-    accesskbd0: entity work.accessible_keyboard port map (
+    accesskbd0: entity work.accessible_keyboard
+      generic map ( cpu_frequency => cpu_frequency )
+      port map (
       pixelclock => pixelclk,
       cpuclock => cpuclock,
 
@@ -930,7 +932,7 @@ begin
   block4b: block
   begin
     c65uart0: entity work.c65uart
-      generic map ( target => target  )
+      generic map ( target => target, cpu_frequency => cpu_frequency )
       port map (
       pixelclock => pixelclk,
       cpuclock => cpuclock,
@@ -1050,6 +1052,7 @@ begin
   block5: block
   begin
     kc0 : entity work.keyboard_complex
+      generic map ( cpu_frequency => cpu_frequency )
       port map (
       reset_in => reset,
       matrix_mode_in => protected_hardware_in(6),

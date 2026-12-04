@@ -43,7 +43,11 @@ entity container is
   generic (
     -- true: the module's picture comes as BT.656 on bt_d(7..0) (Radxa CM3; set by the
     -- qmtech-k325t-cm4-radxacm3 project together with its pin file), else BT1120 (Luckfox Core3566)
-    bt656 : boolean := false
+    bt656 : boolean := false;
+    -- CPU clock (cpuclock) in Hz: 40500000 (810/20, the MEGA65's) or 54000000 (810/15, 2:3 against the
+    -- 81 MHz pixel clock).  Makefile: K325T_CPU_HZ.  Everything that counts real time in cpuclock
+    -- cycles is derived from it (machine cpu_frequency, monitor UART + rk_bridge, keyboard, ...).
+    cpu_hz : integer := 40500000
   );
   port (
     clk_in       : in std_logic;      -- 50 MHz, F22
@@ -121,7 +125,7 @@ architecture Behavioral of container is
   signal pixelclock           : std_logic;
   signal clock27              : std_logic;
   signal clock270             : std_logic;
-  signal clock162             : std_logic;  -- rk_bridge fast clock (4 x cpuclock)
+  signal clock162             : std_logic;  -- rk_bridge fast clock (162 MHz)
   signal sector_buffer_mapped : std_logic;
   signal fpga_temperature     : std_logic_vector(11 downto 0) := (others => '0');
 
@@ -160,7 +164,7 @@ architecture Behavioral of container is
   signal fb_up, fb_down, fb_left, fb_right, fb_fire : std_logic := '1';
 
   -- Audio (PCM).
-  constant clock_frequency      : integer := 40500000;
+  constant clock_frequency      : integer := cpu_hz;
   constant target_sample_rate   : integer := 48000;
   signal audio_left             : std_logic_vector(19 downto 0);
   signal audio_right            : std_logic_vector(19 downto 0);
@@ -360,7 +364,11 @@ begin
     );
 
   -- Clocks: 27 / 40.5 / 81 / 270 MHz from the 50 MHz oscillator.
+  assert cpu_hz = 40500000 or cpu_hz = 54000000
+    report "qmtech-k325t-cm4: cpu_hz must be 40500000 or 54000000" severity failure;
+
   clocks : entity work.clocking50mhz
+    generic map(cpu_div => 810000000 / cpu_hz)
     port map(
       clk_in   => clk_in,
       clock27  => clock27,
@@ -441,7 +449,7 @@ begin
     );
 
   fpgatemp0 : entity work.fpgatemp
-    generic map(DELAY_CYCLES => 480)
+    generic map(DELAY_CYCLES => cpu_hz / 84375)   -- 480 at 40.5 MHz (~12 us)
     port map(
       rst  => '0',
       clk  => cpuclock,
@@ -574,7 +582,9 @@ begin
     );
 
   rkbridge0 : entity work.rk_bridge
-    generic map(BIT_CLKS => 80)          -- 162 MHz / 2.025 Mbaud
+    -- 162 MHz clocks per monitor UART bit = the monitor's own rate cpu_hz / (cpu_hz / 2 MHz):
+    -- 80 (2.025 Mbaud) at 40.5 MHz, 81 (2.000 Mbaud) at 54 MHz
+    generic map(BIT_CLKS => 162000000 / (cpu_hz / (cpu_hz / 2000000)))
     port map(
       clk => clock162, cpuclk => cpuclock,
       spi_sck => rk_sck, spi_cs_n => rk_cs_n, spi_mosi => rk_mosi, spi_miso => rk_miso,
@@ -681,7 +691,7 @@ begin
 
   machine0 : entity work.machine
     generic map(
-      cpu_frequency   => 40500000,
+      cpu_frequency   => cpu_hz,
       target          => qmtechk325t,
       hyper_installed => false,
       chipram_size    => 1048576,      -- 1 MB (chipram_k325t.vhdl); 384 KB until $FFD71F0.0 = 1

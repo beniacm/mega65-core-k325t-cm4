@@ -456,6 +456,7 @@ end machine;
 architecture Behavioral of machine is
 
   component uart_monitor is
+    generic ( BIT_DIV_RESET : integer := 19 );
     port (
       reset : in std_logic;
       reset_out : out std_logic := '1';
@@ -1717,6 +1718,7 @@ begin
 
 
   mouse0: entity work.mouse_input
+    generic map ( amiga_timeout => integer(250000000.0 * real(cpu_frequency) / 40500000.0) )
     port map (
       clk => cpuclock,
 
@@ -2166,7 +2168,11 @@ begin
   -----------------------------------------------------------------------------
   -- UART interface for monitor debugging and loading data
   -----------------------------------------------------------------------------
-  monitor0 : uart_monitor port map (
+  -- monitor UART after reset: cpu_frequency / 2 MHz clocks per bit (40.5 MHz: 20 = 2.025 Mbaud, as
+  -- before; 54 MHz: 27 = 2.000 Mbaud), matched by rk_bridge BIT_CLKS in the K325T top
+  monitor0 : uart_monitor
+    generic map ( BIT_DIV_RESET => cpu_frequency / 2000000 - 1 )
+    port map (
     reset => reset_combined,
     reset_out => reset_monitor_drive,
 

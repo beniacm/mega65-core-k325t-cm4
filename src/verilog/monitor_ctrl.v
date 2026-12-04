@@ -49,7 +49,8 @@
 `define MON_CHAR_INOUT        5'h1E       // Hypervisor character input/output
 `define MON_CHAR_STATUS       5'h1F
 
-module monitor_ctrl(input clk, input reset, output reg reset_out, 
+// BIT_DIV_RESET: UART bit-rate divisor after reset (clocks per bit - 1); 19 = 40.5 MHz / 20 = 2.025 Mbaud
+module monitor_ctrl #(parameter BIT_DIV_RESET = 19)(input clk, input reset, output reg reset_out, 
                     `MARK_DEBUG input 		   write, `MARK_DEBUG input read,
 						   `MARK_DEBUG input [4:0] address, 
 						   `MARK_DEBUG input [7:0] di, output reg [7:0] do,
@@ -208,7 +209,7 @@ uart_rx_buffered rx_ctrl(.clk(clk),.bit_rate_divisor(bit_rate_divisor_reg),.UART
 always @(posedge clk)
 begin
   if(reset)
-    bit_rate_divisor_reg <= (40000000/2000000) - 1;
+    bit_rate_divisor_reg <= BIT_DIV_RESET;
   else if(write)
   begin
     if(address == `MON_UART_BITRATE_LO)

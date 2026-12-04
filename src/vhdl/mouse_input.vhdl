@@ -7,6 +7,10 @@ use Std.TextIO.all;
 use work.debugtools.all;
 
 entity mouse_input is
+  generic (
+    -- cpuclock cycles before falling back from Amiga mouse mode (250000000 at 40.5 MHz, as before)
+    amiga_timeout : integer := 250000000
+    );
   port (
     clk : in std_logic;
     phi_in_ntsc : in std_logic;
@@ -188,10 +192,10 @@ begin
       -- Amiga mouse you have to leave the joystick motionless for 5 seconds in
       -- 1 in 16 cases before it will be properly recognised by the MEGA65.
       if ((fa_up and fa_down and fa_left and fa_right) = '0') and (ma_amiga_mode='1') then
-        ma_amiga_mode_timeout <= 250000000;
+        ma_amiga_mode_timeout <= amiga_timeout;
       end if;
       if ((fb_up and fb_down and fb_left and fb_right) = '0') and (mb_amiga_mode='1') then
-        mb_amiga_mode_timeout <= 250000000;
+        mb_amiga_mode_timeout <= amiga_timeout;
       end if;
       
       
@@ -218,7 +222,7 @@ begin
          and (potsa_at_edge='1') then
         ma_amiga_mode <= amiga_mouse_enable_a;
         ma_amiga_pots <= amiga_mouse_enable_a;
-        ma_amiga_mode_timeout <= 250000000;
+        ma_amiga_mode_timeout <= amiga_timeout;
         if ma_amiga_pots = '0' then
           -- Copy existing pot value in to avoid mouse jumping when swapping
           -- between 1351 and amiga mouse
@@ -232,7 +236,7 @@ begin
          and (potsb_at_edge='1') then
         mb_amiga_mode <= amiga_mouse_enable_b;
         mb_amiga_pots <= amiga_mouse_enable_b;
-        mb_amiga_mode_timeout <= 250000000;
+        mb_amiga_mode_timeout <= amiga_timeout;
         if mb_amiga_pots = '0' then
           -- Copy existing pot value in to avoid mouse jumping when swapping
           -- between 1351 and amiga mouse

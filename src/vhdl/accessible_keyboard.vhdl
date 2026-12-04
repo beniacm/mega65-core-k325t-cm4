@@ -4,6 +4,9 @@ use ieee.numeric_std.all;
 use work.debugtools.all;
 
 entity accessible_keyboard is
+  generic (
+    cpu_frequency : integer := 40500000   -- K325T: 40.5 or 54 MHz; times below are in real time
+    );
   port (
     pixelclock : in std_logic;
     cpuclock : in std_logic;
@@ -27,7 +30,7 @@ architecture behavioural of accessible_keyboard is
   signal osk_active : std_logic := '0';
   
   -- Hold key as pressed for a while so the user can see what would be pressesd
-  constant key_hold_time : integer := 10000000;
+  constant key_hold_time : integer := integer(10000000.0 * real(cpu_frequency) / 40500000.0);
   signal key_up_countdown : integer := 0;
   
   signal button_counter : integer := 0;
@@ -38,7 +41,7 @@ architecture behavioural of accessible_keyboard is
   signal selected_row : integer range 0 to 255 := 255;
   
   -- 1/3 second between advancing to the next phase of the cylce
-  constant cycle_interval : integer := 40500000 / 3;
+  constant cycle_interval : integer := cpu_frequency / 3;
 
   signal cycle_counter : integer := 0;
 
@@ -114,7 +117,7 @@ begin
           end if;
         end if;
         button_counter <= button_counter + 1;
-        if button_counter = 81000000 then
+        if button_counter = 2 * cpu_frequency then
           -- Toggle OSK          
           button_counter <= 0;
 

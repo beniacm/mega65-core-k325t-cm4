@@ -6,6 +6,7 @@ use work.victypes.all;
 
 
 entity uart_monitor is
+    generic ( BIT_DIV_RESET : integer := 19 );
     port (
       reset : in std_logic;
       reset_out : out std_logic := '1';

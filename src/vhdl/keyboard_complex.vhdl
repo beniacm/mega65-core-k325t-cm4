@@ -5,6 +5,10 @@ use Std.TextIO.all;
 use work.debugtools.all;
 
 entity keyboard_complex is
+  generic (
+    -- CPU clock (K325T: 40.5 or 54 MHz); the literals below are scaled from their 40.5 MHz values
+    cpu_frequency : integer := 40500000
+    );
   port (
     cpuclock : in std_logic;
     reset_in : in std_logic;
@@ -210,7 +214,9 @@ begin
     eth_hyperrupt_out => eth_hyperrupt
     );
 
-  keymapper0:   entity work.keymapper port map(
+  keymapper0:   entity work.keymapper
+    generic map (fiftyhz_div => integer(real(50000000 / 50) * real(cpu_frequency) / 40500000.0))
+    port map(
     cpuclock => cpuclock,
     reset_in => reset_in,
     matrix_mode_in => matrix_mode_in,
@@ -291,7 +297,8 @@ begin
 
   ascii0: entity work.matrix_to_ascii
     generic map(
-      clock_frequency => 50000000
+      -- 50000000 at 40.5 MHz (as before: the scan runs at ~810 Hz there), scaled with the clock
+      clock_frequency => integer(50000000.0 * real(cpu_frequency) / 40500000.0)
       )
     port map(
       Clk => cpuclock,

@@ -5,6 +5,10 @@ use Std.TextIO.all;
 use work.debugtools.all;
 
 entity keymapper is
+  generic (
+    -- cpuclock cycles per RESTORE tick (50000000/50 at 40.5 MHz, as before)
+    fiftyhz_div : integer := 50000000 / 50
+    );
   port (
     cpuclock : in std_logic;
     reset_in : in std_logic;
@@ -317,7 +321,7 @@ begin  -- behavioural
                        and (restore_virtual or virtual_disable)
                        and (restore_widget or widget_disable);
       
-      if fiftyhz_counter /= ( 50000000 / 50 ) then
+      if fiftyhz_counter /= fiftyhz_div then
         fiftyhz_counter <= fiftyhz_counter + 1;
       else
         fiftyhz_counter <= (others => '0');        

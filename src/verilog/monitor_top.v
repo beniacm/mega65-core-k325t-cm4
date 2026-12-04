@@ -5,7 +5,7 @@
 `define MARK_DEBUG
 `endif
 
-(* keep_hierarchy = "yes" *) module uart_monitor(
+(* keep_hierarchy = "yes" *) module uart_monitor #(parameter BIT_DIV_RESET = 19)(
   `MARK_DEBUG input reset,
   `MARK_DEBUG output wire reset_out,
   output wire monitor_hyper_trap,
@@ -178,7 +178,7 @@
   // Will start out simple and slowly add more control outputs as needed for different features and as
   // the software monitor code is written.
     
-  monitor_ctrl monitorctrl(.clk(clock), .reset(reset_internal), .reset_out(reset_out_internal), .write(ctrl_write), .read(ctrl_read),
+  monitor_ctrl #(.BIT_DIV_RESET(BIT_DIV_RESET)) monitorctrl(.clk(clock), .reset(reset_internal), .reset_out(reset_out_internal), .write(ctrl_write), .read(ctrl_read),
                            .address(cpu_address_next[4:0]), .di(cpu_do), .do(monitor_do), 
                            .history_write_index(history_write_index), .history_write(history_write),
                            .history_read_index(history_read_index),
