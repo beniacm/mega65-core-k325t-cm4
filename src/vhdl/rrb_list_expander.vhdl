@@ -119,7 +119,7 @@ entity rrb_list_expander is
     col_trunc  : out std_logic := '0';               -- the last pass hit the budget
     col_toggle : out std_logic := '0';               -- toggles when a new result is readable
     col_pidx   : in  unsigned(9 downto 0) := (others => '0');        -- object number
-    col_pdata  : out unsigned(9 downto 0);           -- its first partner ($3FF: none), async
+    col_pdata  : out unsigned(9 downto 0);           -- its first partner ($3FF: none), registered
     col_busy   : out std_logic := '0'                -- the pass runs
   );
 end entity;
@@ -315,6 +315,8 @@ architecture rtl of rrb_list_expander is
   signal c_pi     : unsigned(9 downto 0) := (others => '0');
   signal c_wi0    : std_logic := '0';                      -- object i had partners before
   signal c_rsel, c_tog, c_rtr : std_logic := '0';
+  signal col_pidx_s  : unsigned(9 downto 0) := (others => '0');   -- col_pidx in this clock
+  signal col_pdata_r : unsigned(9 downto 0) := (others => '1');   -- registered answer
   -- first partner per object, two buffers (the pass writes buffer not c_rsel)
   type part_t is array (0 to 1023) of unsigned(9 downto 0);
   signal pram0, pram1 : part_t := (others => (others => '1'));
@@ -430,9 +432,24 @@ begin
   col_trunc <= c_rtr;
   col_toggle <= c_tog;
   col_busy <= '0' when cstate = CIdle else '1';
-  col_pdata <= (others => '1') when c_r(to_integer(col_pidx)) = '0'
-               else pram0(to_integer(col_pidx)) when c_rsel = '0'
-               else pram1(to_integer(col_pidx));
+  -- The CPU's object number is taken into this clock first and the answer is a register, so
+  -- neither crossing (col_pidx in, col_pdata out) carries logic: the answer follows a new
+  -- col_pidx two pixel clocks later (24.7 ns), sooner than any CPU read can follow the write
+  -- that set it (a read of $FFD7284/5 or $FFD72C2 comes at least one instruction later).
+  process (clk) is
+  begin
+    if rising_edge(clk) then
+      col_pidx_s <= col_pidx;
+      if c_r(to_integer(col_pidx_s)) = '0' then
+        col_pdata_r <= (others => '1');
+      elsif c_rsel = '0' then
+        col_pdata_r <= pram0(to_integer(col_pidx_s));
+      else
+        col_pdata_r <= pram1(to_integer(col_pidx_s));
+      end if;
+    end if;
+  end process;
+  col_pdata <= col_pdata_r;
 
   process (clk)
     variable b : shape_t;

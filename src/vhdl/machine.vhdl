@@ -845,6 +845,7 @@ architecture Behavioral of machine is
   signal d031_write_toggle : std_logic;
 
   signal viciv_frame_indicate : std_logic;
+  signal viciv_frame_indicate_c : std_logic := '0';  -- K325T: cpuclock copy for iomapper
 
   signal eth_hyperrupt : std_logic;
 
@@ -878,6 +879,29 @@ architecture Behavioral of machine is
   signal interlace_mode : std_logic;
   signal mono_mode : std_logic;
   signal v400_mode : std_logic;
+
+  -- K325T: pixel-clock copies (k325t_px below) of CPU-domain signals read by the pixel-clock
+  -- blocks (visual keyboard, matrix compositor, VIC-IV light pen)
+  signal visual_keyboard_enable_p : std_logic;
+  signal keyboard_at_top_p : std_logic;
+  signal alternate_keyboard_p : std_logic;
+  signal zoom_en_osk_p : std_logic;
+  signal zoom_en_always_p : std_logic;
+  signal osk_debug_display_p : std_logic;
+  signal osk_key1_p : unsigned(7 downto 0);
+  signal osk_key2_p : unsigned(7 downto 0);
+  signal osk_key3_p : unsigned(7 downto 0);
+  signal osk_key4_p : unsigned(7 downto 0);
+  signal osk_touch1_valid_p : std_logic := '0';
+  signal osk_touch1_x_p : unsigned(13 downto 0) := to_unsigned(0,14);
+  signal osk_touch1_y_p : unsigned(11 downto 0) := to_unsigned(0,12);
+  signal osk_touch2_valid_p : std_logic := '0';
+  signal osk_touch2_x_p : unsigned(13 downto 0) := to_unsigned(0,14);
+  signal osk_touch2_y_p : unsigned(11 downto 0) := to_unsigned(0,12);
+  signal monitor_char_out_p : unsigned(7 downto 0);
+  signal monitor_char_out_valid_p : std_logic := '0';
+  signal secure_mode_triage_required_p : std_logic := '0';
+  signal matrix_rain_seed_p : unsigned(15 downto 0);
 
 begin
 
@@ -1392,7 +1416,8 @@ begin
 
   viciv0: entity work.viciv
     generic map ( hyper_installed => hyper_installed, chipram_size => chipram_size,
-                  colour_ram_64k => colour_ram_64k )
+                  colour_ram_64k => colour_ram_64k,
+                  cfg_px_sync => target = qmtechk325t )
     port map (
       colour_ram_64k_en => xctl(2),
       fast_rrb_en => xctl(4),
@@ -1432,9 +1457,9 @@ begin
       irq             => vic_irq,
       reset           => reset_combined,
 
-      touch_active => osk_touch1_valid,
-      touch_x => osk_touch1_x,
-      touch_y => osk_touch1_y,
+      touch_active => osk_touch1_valid_p,
+      touch_x => osk_touch1_x_p,
+      touch_y => osk_touch1_y_p,
 
       -- Configuration information for pixel_driver
       pal50_select => pal50_select,
@@ -1525,14 +1550,14 @@ begin
     pixelclock => pixelclock,
     pal_mode => pal50_select,
 
-    monitor_char_in => monitor_char_out,
-    monitor_char_valid => monitor_char_out_valid,
+    monitor_char_in => monitor_char_out_p,
+    monitor_char_valid => monitor_char_out_valid_p,
     terminal_emulator_ready => terminal_emulator_ready,
     terminal_emulator_ack => terminal_emulator_ack,
 
     matrix_rdata => matrix_rdata,
     matrix_fetch_address => matrix_fetch_address,
-    seed => matrix_rain_seed,
+    seed => matrix_rain_seed_p,
 
     external_frame_x_zero => external_frame_x_zero,
     external_frame_y_zero => external_frame_y_zero,
@@ -1543,11 +1568,11 @@ begin
     pixel_y_scale_200 => to_unsigned(2,4),
     pixel_y_scale_400 => to_unsigned(1,4),
     osk_ystart => osk_ystart,
-    visual_keyboard_enable => visual_keyboard_enable,
-    keyboard_at_top => keyboard_at_top,
+    visual_keyboard_enable => visual_keyboard_enable_p,
+    keyboard_at_top => keyboard_at_top_p,
 
     matrix_mode_enable => protected_hardware_sig(6),
-    secure_mode_flag =>  secure_mode_triage_required,
+    secure_mode_flag =>  secure_mode_triage_required_p,
 
     vgared_in => vgared_viciv,
     vgagreen_in => vgagreen_viciv,
@@ -1557,6 +1582,76 @@ begin
     vgagreen_out => vgagreen_rain,
     vgablue_out => vgablue_rain
     );
+
+
+  -- K325T: the visual keyboard, the matrix compositor (monitor character handshake: data and
+  -- valid change together and valid is a level held until terminal_emulator_ack, so one more
+  -- register on both delays the handshake by a pixel clock and cannot lose or repeat a character)
+  -- and the VIC-IV light pen read these CPU-domain signals through a pixel-clock register, so no
+  -- CPU -> pixel path has to fit between close clock edges.  Other targets: plain wires.
+  k325t_px: if target = qmtechk325t generate
+    process (pixelclock) is
+    begin
+      if rising_edge(pixelclock) then
+        visual_keyboard_enable_p <= visual_keyboard_enable;
+        keyboard_at_top_p <= keyboard_at_top;
+        alternate_keyboard_p <= alternate_keyboard;
+        zoom_en_osk_p <= zoom_en_osk;
+        zoom_en_always_p <= zoom_en_always;
+        osk_debug_display_p <= osk_debug_display;
+        osk_key1_p <= osk_key1;
+        osk_key2_p <= osk_key2;
+        osk_key3_p <= osk_key3;
+        osk_key4_p <= osk_key4;
+        osk_touch1_valid_p <= osk_touch1_valid;
+        osk_touch1_x_p <= osk_touch1_x;
+        osk_touch1_y_p <= osk_touch1_y;
+        osk_touch2_valid_p <= osk_touch2_valid;
+        osk_touch2_x_p <= osk_touch2_x;
+        osk_touch2_y_p <= osk_touch2_y;
+        monitor_char_out_p <= monitor_char_out;
+        monitor_char_out_valid_p <= monitor_char_out_valid;
+        secure_mode_triage_required_p <= secure_mode_triage_required;
+        matrix_rain_seed_p <= matrix_rain_seed;
+      end if;
+    end process;
+  end generate;
+  -- K325T: viciv_frame_indicate (pixel clock, high for one raster line per frame) reaches the
+  -- iomapper (CIA TOD falling-edge detectors, keyboard) through one cpuclock register: every
+  -- edge arrives one CPU cycle later, none is lost or repeated (the level lasts ~64 us).
+  k325t_fi: if target = qmtechk325t generate
+    process (cpuclock) is
+    begin
+      if rising_edge(cpuclock) then
+        viciv_frame_indicate_c <= viciv_frame_indicate;
+      end if;
+    end process;
+  end generate;
+  other_fi: if target /= qmtechk325t generate
+    viciv_frame_indicate_c <= viciv_frame_indicate;
+  end generate;
+  other_px: if target /= qmtechk325t generate
+    visual_keyboard_enable_p <= visual_keyboard_enable;
+    keyboard_at_top_p <= keyboard_at_top;
+    alternate_keyboard_p <= alternate_keyboard;
+    zoom_en_osk_p <= zoom_en_osk;
+    zoom_en_always_p <= zoom_en_always;
+    osk_debug_display_p <= osk_debug_display;
+    osk_key1_p <= osk_key1;
+    osk_key2_p <= osk_key2;
+    osk_key3_p <= osk_key3;
+    osk_key4_p <= osk_key4;
+    osk_touch1_valid_p <= osk_touch1_valid;
+    osk_touch1_x_p <= osk_touch1_x;
+    osk_touch1_y_p <= osk_touch1_y;
+    osk_touch2_valid_p <= osk_touch2_valid;
+    osk_touch2_x_p <= osk_touch2_x;
+    osk_touch2_y_p <= osk_touch2_y;
+    monitor_char_out_p <= monitor_char_out;
+    monitor_char_out_valid_p <= monitor_char_out_valid;
+    secure_mode_triage_required_p <= secure_mode_triage_required;
+    matrix_rain_seed_p <= matrix_rain_seed;
+  end generate;
 
   visual_keyboard0 : entity work.visual_keyboard
     port map(
@@ -1588,29 +1683,29 @@ begin
       vgablue_out => vgablue_osk,
 
       -- Configuration for the visual keyboard
-      visual_keyboard_enable => visual_keyboard_enable,
-      osk_debug_display => osk_debug_display,
-      zoom_en_osk => zoom_en_osk,
-      zoom_en_always => zoom_en_always,
-      keyboard_at_top => keyboard_at_top,
-      alternate_keyboard => alternate_keyboard,
+      visual_keyboard_enable => visual_keyboard_enable_p,
+      osk_debug_display => osk_debug_display_p,
+      zoom_en_osk => zoom_en_osk_p,
+      zoom_en_always => zoom_en_always_p,
+      keyboard_at_top => keyboard_at_top_p,
+      alternate_keyboard => alternate_keyboard_p,
       instant_at_top => '0',
 
       -- Current position of the visual keyboard
       osk_ystart => osk_ystart,
 
       -- Touch screen input status
-      key1 => osk_key1,
-      key2 => osk_key2,
-      key3 => osk_key3,
-      key4 => osk_key4,
-      touch1_valid => osk_touch1_valid,
-      touch1_x => osk_touch1_x,
-      touch1_y => osk_touch1_y,
+      key1 => osk_key1_p,
+      key2 => osk_key2_p,
+      key3 => osk_key3_p,
+      key4 => osk_key4_p,
+      touch1_valid => osk_touch1_valid_p,
+      touch1_x => osk_touch1_x_p,
+      touch1_y => osk_touch1_y_p,
       touch1_key => osk_touch1_key_driver,
-      touch2_valid => osk_touch2_valid,
-      touch2_x => osk_touch2_x,
-      touch2_y => osk_touch2_y,
+      touch2_valid => osk_touch2_valid_p,
+      touch2_x => osk_touch2_x_p,
+      touch2_y => osk_touch2_y_p,
       touch2_key => osk_touch2_key_driver,
 
       -- Access to the BRAM with the matrix characters etc for drawing
@@ -1698,7 +1793,7 @@ begin
       hyper_trap_f011_read => hyper_trap_f011_read,
       hyper_trap_f011_write => hyper_trap_f011_write,
       hyper_trap_count => hyper_trap_count,
-      viciv_frame_indicate => viciv_frame_indicate,
+      viciv_frame_indicate => viciv_frame_indicate_c,
       cpu_hypervisor_mode => cpu_hypervisor_mode,
       speed_gate => speed_gate,
       speed_gate_enable => speed_gate_enable,

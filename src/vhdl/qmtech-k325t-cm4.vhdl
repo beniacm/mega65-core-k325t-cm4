@@ -311,6 +311,11 @@ architecture Behavioral of container is
   signal slow_access_address        : unsigned(27 downto 0);
   signal slow_access_wdata          : unsigned(7 downto 0);
   signal slow_access_rdata          : unsigned(7 downto 0);
+  -- the CPU's slow-device request, taken into the pixel clock (slow_devices' clock) in one step
+  signal slow_req_toggle_px  : std_logic := '0';
+  signal slow_write_px       : std_logic := '0';
+  signal slow_address_px     : unsigned(27 downto 0) := (others => '0');
+  signal slow_wdata_px       : unsigned(7 downto 0) := (others => '0');
 
   -- Expansion / cartridge port (not present).
   signal cart_ba   : std_logic             := 'Z';
@@ -616,6 +621,21 @@ begin
   widget_restore_n  <= not rk_ctrl(1);
   widget_capslock_n <= not rk_ctrl(2);
 
+  -- CPU -> slow_devices request (toggle + payload, held stable by the CPU until slow_devices
+  -- answers with ready toggle = request toggle) taken into the pixel clock together in one
+  -- register: slow_devices sees each request one pixel clock (12.3 ns) later, the toggle and
+  -- its payload stay aligned, and no request can be lost or repeated (a toggle, not a pulse).
+  -- No CPU -> pixel path through slow_devices' decode has to fit between close clock edges.
+  process (pixelclock) is
+  begin
+    if rising_edge(pixelclock) then
+      slow_req_toggle_px <= slow_access_request_toggle;
+      slow_write_px      <= slow_access_write;
+      slow_address_px    <= slow_access_address;
+      slow_wdata_px      <= slow_access_wdata;
+    end if;
+  end process;
+
   slow_devices0 : entity work.slow_devices
     generic map(
       target => qmtechk325t
@@ -626,11 +646,11 @@ begin
       reset                => reset_out,
       sector_buffer_mapped => sector_buffer_mapped,
 
-      slow_access_request_toggle => slow_access_request_toggle,
+      slow_access_request_toggle => slow_req_toggle_px,
       slow_access_ready_toggle   => slow_access_ready_toggle,
-      slow_access_write          => slow_access_write,
-      slow_access_address        => slow_access_address,
-      slow_access_wdata          => slow_access_wdata,
+      slow_access_write          => slow_write_px,
+      slow_access_address        => slow_address_px,
+      slow_access_wdata          => slow_wdata_px,
       slow_access_rdata          => slow_access_rdata,
 
       expansionram_read              => expansionram_read,
