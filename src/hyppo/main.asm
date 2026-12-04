@@ -704,6 +704,11 @@ return_from_flashmenu:
         jmp dont_launch_flash_menu
 
 dont_launch_flash_menu:
+        ;; (QMTech K325T: there is no flash menu: TAB / NO SCROLL held at boot are ignored instead
+        ;; of ending in noflash_menu's endless loop)
+        lda $d629
+        cmp #$62
+        beq fpga_has_been_reconfigured
         lda ascii_key_in
         cmp #$09
         beq noflash_menu
@@ -915,6 +920,17 @@ gotmbr:
         ;; If we have no disks, offer the utility menu
         lda dos_disk_count
         bne @thereIsADisk
+        ;; (QMTech K325T: a card in the J12 Pmod (SD bus 1) without a disk boots from the
+        ;; Rockchip's card image (bus 0) instead, as before; the image itself gets the menu)
+        lda $d629
+        cmp #$62
+        bne @offerUtilMenu
+        lda $d680
+        bpl @offerUtilMenu              ;; bit 7 = 0: bus 0
+        ldx #<msg_k325t_nocard
+        ldy #>msg_k325t_nocard
+        jmp k325t_retry_boot            ;; -> "J12 CARD UNUSABLE, TRYING BUS 0"
+@offerUtilMenu:
         jmp utility_menu
 @thereIsADisk:
 
@@ -1424,6 +1440,14 @@ loadc65rom:
         ;;
         +Checkpoint "  try-loading MEGA65-ROM"
 
+        ;; (QMTech K325T: MEGA65.ROM is loaded over the pre-loaded OpenROM at $20000 that the
+        ;; utility menu runs on: from here on the menu needs a fresh bitstream, see utility_menu)
+        lda $d629
+        cmp #$62
+        bne @loadRom
+        lda #$4c
+        sta utility_menu_selfmod
+@loadRom:
         jsr attempt_loadc65rom
         bcs loadedok
 
@@ -2337,11 +2361,17 @@ resetmemmap:
 !src "keyboard.asm"
 
 utility_menu_check:
-        ;; (QMTech K325T: the utility menu runs on the pre-loaded OpenROM KERNAL, which this
-        ;; target does not have: no utility menu)
+        ;; (QMTech K325T: wait for the Rockchip's key state first; ALT or both SHIFTs open the
+        ;; utility menu as upstream; NO SCROLL is ignored -- there is no flash menu)
         lda $d629
         cmp #$62
         bne @notK325T
+        jsr k325t_wait_keyboard
+        lda buckykey_status
+        cmp #$03 ;; both SHIFT
+        beq @startUtilMenu
+        and #$10 ;; ALT
+        bne @startUtilMenu
         rts
 @notK325T:
         lda buckykey_status
@@ -2666,6 +2696,87 @@ noutility_menu:
 num1:
         jmp num1
 
+        ;; QMTech K325T: the utility menu was asked for, but a ROM has been loaded since the
+        ;; FPGA was configured (the OpenROM KERNAL the menu runs on is gone): reconfigure the FPGA
+        ;; from flash slot 0 ($D6C8-$D6CB = 0, $D6CF <- $42, as megaflash / CONFIGURE do).  The
+        ;; fresh HYPPO waits for the Rockchip's key state (k325t_wait_keyboard) and offers the
+        ;; menu while ALT / both SHIFTs are still held.  A bitstream loaded over JTAG reloads the
+        ;; flash's slot 0.  Should the reload not happen, wait and boot again as usual.
+k325t_reload_slot0:
+        ldx #<msg_k325t_reload
+        ldy #>msg_k325t_reload
+        jsr printmessage
+        lda #$00
+        sta $d6c8
+        sta $d6c9
+        sta $d6ca
+        sta $d6cb
+        ldx #$10
+@trigger:
+        phx
+        jsr sdwaitawhile                ;; the boot address settles before the trigger
+        lda #$42
+        sta $d6cf
+        plx
+        dex
+        bne @trigger
+        ldx #<msg_k325t_noreload
+        ldy #>msg_k325t_noreload
+        jmp k325t_retry_boot
+
+        ;; QMTech K325T: the keyboard is a USB keyboard on the Rockchip, whose state reaches the
+        ;; key matrix through rk_bridge some time after the FPGA was configured.  Wait until it
+        ;; has arrived ($FFD71FE bit 0) -- at most about 60 frames, then go on as before -- and
+        ;; then 3 more frames for the key scanner and its debounce.  Keeps X, Y, Z, zptempv32.
+k325t_wait_keyboard:
+        phx
+        phy
+        phz
+        ldx #3
+@save:  lda <zptempv32,x
+        pha
+        dex
+        bpl @save
+        lda #<$71fe
+        sta <zptempv32+0
+        lda #>$71fe
+        sta <zptempv32+1
+        lda #<$0ffd
+        sta <zptempv32+2
+        lda #>$0ffd
+        sta <zptempv32+3
+        ldx #60                         ;; frames to wait at most
+        ldy $d7fa                       ;; frame counter
+@poll:  ldz #$00
+        lda [<zptempv32],z
+        and #$01
+        bne @valid
+        cpy $d7fa
+        beq @poll
+        ldy $d7fa
+        dex
+        bne @poll
+        bra @done                       ;; no key state from the Rockchip: boot on
+@valid: ldx #3
+@settle:
+        cpy $d7fa
+        beq @settle
+        ldy $d7fa
+        dex
+        bne @settle
+@done:  ldx #0
+@restore:
+        pla
+        sta <zptempv32,x
+        inx
+        cpx #4
+        bne @restore
+        plz
+        ply
+        plx
+        rts
+
+
 safe_video_mode:
         ;; No digital audio, just pure DVI
         lda #$02
@@ -2676,11 +2787,29 @@ safe_video_mode:
         rts
 
 utility_menu:
-        ;; (QMTech K325T: no utility menu -- it runs on the pre-loaded OpenROM KERNAL, which this
-        ;; target does not have.  It is offered when the card has no usable disk: wait for the
-        ;; card the Rockchip serves and boot again instead)
+        ;; (QMTech K325T: the menu runs on the OpenROM KERNAL pre-loaded at $20000 (bitstream
+        ;; built with K325T_CHIPRAM_PRELOAD = openrom or 1).  Once a ROM has been loaded since
+        ;; configuration (utility_menu_selfmod is a JMP) that copy is gone: reload the bitstream)
         lda $d629
         cmp #$62
+        bne utility_menu_selfmod
+        lda utility_menu_selfmod
+        cmp #$4c
+        bne @k325tOpenROM
+        jmp k325t_reload_slot0
+@k325tOpenROM:
+        ;; a bitstream built without the image (K325T_CHIPRAM_PRELOAD = 0) has no KERNAL at
+        ;; $2E000: its RESET vector ($2FFFC-D) reads 0 -- wait and boot again, as before
+        lda #$fd
+        sta <zptempv32+0
+        lda #$ff
+        sta <zptempv32+1
+        lda #$02
+        sta <zptempv32+2
+        lda #$00
+        sta <zptempv32+3
+        ldz #$00
+        lda [<zptempv32],z
         bne utility_menu_selfmod
         ldx #<msg_k325t_nocard
         ldy #>msg_k325t_nocard
@@ -2740,6 +2869,15 @@ um3:    ldx #<msg_utility_item
 
 
 utility_end_of_list:
+        ;; (QMTech K325T: ALT or SHIFT may still be held -- the user's, or the Rockchip's
+        ;; `utilmenu` command -- and they change the digit keys' codes: wait until they are up)
+        lda $d629
+        cmp #$62
+        bne @scanMenuKey
+        lda buckykey_status
+        and #$17 ;; both SHIFTs, CTRL, ALT
+        bne utility_end_of_list
+@scanMenuKey:
         ;; XXX Get input from user (accept only numbers 1 - 9)
         jsr scankeyboard
         cmp #$ff
@@ -3206,6 +3344,10 @@ msg_k325t_norom:        !text "K325T: MEGA65.ROM NOT FOUND, RETRYING"
 msg_k325t_noconfig:     !text "K325T: NO CONFIG, USING DEFAULTS"
                         !8 0
 msg_k325t_bus0:         !text "K325T: J12 CARD UNUSABLE, TRYING BUS 0"
+                        !8 0
+msg_k325t_reload:       !text "K325T: RELOADING FPGA FOR UTILITY MENU"
+                        !8 0
+msg_k325t_noreload:     !text "K325T: FPGA RELOAD FAILED, RETRYING"
                         !8 0
 msg_badformat:          !text "BAD MBR OR DOS BOOT SECTOR."
                         !8 0
