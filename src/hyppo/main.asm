@@ -2778,6 +2778,14 @@ k325t_wait_keyboard:
 
 
 safe_video_mode:
+        ;; (QMTech K325T: keep the video as it is -- HDMI with audio, the configured PAL / NTSC
+        ;; mode the HYPPO screen is already shown in.  Switching the J11 output to pure DVI at
+        ;; the utility menu left the Radxa rig's HDMI capture without a picture.)
+        lda $d629
+        cmp #$62
+        bne @notK325T
+        rts
+@notK325T:
         ;; No digital audio, just pure DVI
         lda #$02
         sta $d61a
