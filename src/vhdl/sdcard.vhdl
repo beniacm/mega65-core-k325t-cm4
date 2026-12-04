@@ -126,12 +126,15 @@ package SdCardPckg is
       -- true: CS high during the power-up clocks and for >= 8 clocks after each command
       -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
       -- stays low and the next command follows 2 clocks after a response
-      DESELECT_CS_G   : boolean    := false
+      DESELECT_CS_G   : boolean    := false;
+      -- SPI clock used while sclk_alt_i = '1' (0.0: none, SPI_FREQ_G always)
+      SPI_FREQ_ALT_G  : real       := 0.0
       );
     port (
       -- Host-side interface signals.
       -- PGS 20180124: Make SD/SDHC run-time selectable
       sdhc_i     : in  std_logic;
+      sclk_alt_i : in  std_logic := '0';  -- '1': run at SPI_FREQ_ALT_G (taken up whenever idle)
       clk_i      : in  std_logic;       -- Master clock.
       reset_i    : in  std_logic                     := '0';  -- active-high, synchronous  reset.
       rd_i       : in  std_logic                     := '0';  -- active-high read block request.
@@ -178,12 +181,15 @@ entity SdCardCtrl is
     -- true: CS high during the power-up clocks and for >= 8 clocks after each command
     -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
     -- stays low and the next command follows 2 clocks after a response
-    DESELECT_CS_G   : boolean    := false
+    DESELECT_CS_G   : boolean    := false;
+    -- SPI clock used while sclk_alt_i = '1' (0.0: none, SPI_FREQ_G always)
+    SPI_FREQ_ALT_G  : real       := 0.0
     );
   port (
     -- Host-side interface signals.
     -- PGS 20180124: Make SD/SDHC run-time selectable
     sdhc_i     : in  std_logic;
+    sclk_alt_i : in  std_logic := '0';  -- '1': run at SPI_FREQ_ALT_G (taken up whenever idle)
     clk_i      : in  std_logic;         -- Master clock.
     reset_i    : in  std_logic                     := '0';  -- active-high, synchronous  reset.
     rd_i       : in  std_logic                     := '0';  -- active-high read block request.
@@ -212,6 +218,14 @@ end entity;
 
 
 architecture arch of SdCardCtrl is
+  -- phase period of the alternate SPI clock (the normal one when no alternate is given)
+  function alt_phase(f, alt : real; normal : natural) return natural is
+  begin
+    if alt > 0.0 then
+      return integer(round(f / alt / 2.0));
+    end if;
+    return normal;
+  end function;
 
   type CardType_t is (SD_CARD_E, SDHC_CARD_E);  -- Define the different types of SD cards.
   
@@ -257,6 +271,7 @@ begin
     constant MAX_CLKS_PER_SCLK_PHASE_C : natural := integer(round(MAX_CLKS_PER_SCLK_C / 2.0));
     constant INIT_SCLK_PHASE_PERIOD_C  : natural := integer(round(CLKS_PER_INIT_SCLK_C / 2.0));
     constant SCLK_PHASE_PERIOD_C       : natural := integer(round(CLKS_PER_SCLK_C / 2.0));
+    constant ALT_SCLK_PHASE_PERIOD_C   : natural := alt_phase(FREQ_G, SPI_FREQ_ALT_G, SCLK_PHASE_PERIOD_C);
     constant DELAY_BETWEEN_BLOCK_RW_C  : natural := SCLK_PHASE_PERIOD_C;
 
     -- Registers for generating slow SPI SCLK from the faster master clock.
@@ -442,6 +457,9 @@ begin
             
           when WAIT_FOR_HOST_RW =>  -- Wait for the host to read or write a block of data from the SD card.
             clkDivider_v     := SCLK_PHASE_PERIOD_C - 1;  -- Set SPI clock frequency for normal operation.
+            if sclk_alt_i = '1' and SPI_FREQ_ALT_G > 0.0 then
+              clkDivider_v   := ALT_SCLK_PHASE_PERIOD_C - 1;
+            end if;
             getCmdResponse_v := true;  -- Get R1 response to any commands issued to the SD card.
             if rd_i = '1' and wr_i = '1' then
               -- Flush cache

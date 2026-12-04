@@ -433,6 +433,13 @@ architecture behavioural of sdcardio is
   -- 40.5 MHz (all targets but the K325T at 54 MHz): MFM bit cell 2 us DD / 1 us HD, the
   -- 12 us step pulse, the 64 us write pick window, 0.5 s write cooldown, ~2.5 s rotation reserve.
   constant cycles_dd : integer := cpu_frequency / 500000;            -- 81
+  -- SD bus 1 SPI clock (see sd0): the normal 25.0 at 40.5 MHz, 16.67 (-> clock/4) above
+  function sd_alt_f(f : integer) return real is
+  begin
+    if f > 40500000 then return 16.67; end if;
+    return 25.0;
+  end function;
+  constant sd_alt_freq : real := sd_alt_f(cpu_frequency);
   constant cycles_hd : integer := cpu_frequency / 1000000;           -- 40
   constant step_pulse_cycles : integer := cpu_frequency / 81000;     -- 500
   constant write_cooldown_cycles : integer := cpu_frequency / 2;     -- 20250000
@@ -803,7 +810,15 @@ begin  -- behavioural
   sd0: entity work.sdcardctrl
     -- QMTech K325T: CS high during the power-up clocks and >= 8 clocks between commands (the
     -- J12 card misreads a command that follows its R1 to CMD0 after only 2 clocks)
-    generic map (DESELECT_CS_G => target = qmtechk325t)
+    -- FREQ_G: this controller has always been given 50.0 for the 40.5 MHz clock (normal SCLK =
+    -- clock/2 = 20.25 MHz, init = clock/126 = 321 kHz); it scales with cpu_frequency, so a 54 MHz
+    -- K325T keeps SCLK = clock/2 (27 MHz) on bus 0 (the Rockchip's card emulation) and init at
+    -- 54 MHz/166 = 325 kHz.  Bus 1 (sd_interface_select = 1, a real card on the K325T's J12 Pmod)
+    -- uses SPI_FREQ_ALT_G: 25.0 (= normal, clock/2) at 40.5 MHz, 16.67 (clock/4 = 13.5 MHz) above.
+    -- For every 40.5 MHz target all values are the ones of before.
+    generic map (DESELECT_CS_G => target = qmtechk325t,
+                 FREQ_G => 50.0 * real(cpu_frequency) / 40500000.0,
+                 SPI_FREQ_ALT_G => sd_alt_freq)
     port map (
       cs_bo => cs_bo,
       mosi_o => mosi_o,
@@ -819,6 +834,7 @@ begin  -- behavioural
 
       addr_i => std_logic_vector(sd_sector),
       sdhc_i => sdhc_mode,
+      sclk_alt_i => sd_interface_select_internal,
       rd_i =>  sd_doread,
       wr_i =>  sd_dowrite,
       write_multi => sd_write_multi,
