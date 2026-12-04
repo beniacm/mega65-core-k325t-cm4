@@ -447,6 +447,10 @@ begin
               -- Flush cache
               if DESELECT_CS_G then
                 cs_bo <= '0';             -- the card is deselected between commands
+                -- and deselected again after the R1 (RX_BITS -> DESELECT, >= 8 clocks with CS
+                -- high); without this the flush returned to WAIT_FOR_HOST_RW with CS low and
+                -- the next command followed the R1 at once
+                doDeselect_v := true;
               end if;
               addr_v  := unsigned(addr_i);  -- Store address for multi-block operations.
               bitCnt_v   := txCmd_v'length;  -- Set bit counter to the size of the command.
