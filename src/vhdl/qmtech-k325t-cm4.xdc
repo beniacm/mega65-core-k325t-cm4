@@ -1,7 +1,7 @@
 ## qmtech-k325t-cm4.xdc
 ## QMTech XC7K325T Development Board (CM4-socket carrier), xc7k325tffg676-1.
 ## Pin sources: vendor schematic 2023-11-20 sheet 2, plus the Pmod/HDMI/SD
-## mappings proven on this board in ~/qmtech/tm_fpga (hdmi_sipeed, bt1120_sd).
+## mappings measured on this board during its bring-up.
 ## All Pmods are 3V3 banks (J11 = bank 15, J12/J13 = bank 14).
 
 set_property CFGBVS                         VCCO    [current_design]
@@ -49,7 +49,7 @@ set_property -dict {PACKAGE_PIN D24 IOSTANDARD LVCMOS33}                     [ge
 set_property -dict {PACKAGE_PIN E25 IOSTANDARD LVCMOS33 PULLUP TRUE}         [get_ports sd_cd_n]
 
 ## J13: Sipeed DS2x2 Pmod (pins 1-4 = pad 1: cs mosi miso clk; 7-10 = pad 2).
-## Derived from the Primer25K dock numbering used in ~/projects/spectrumnext.
+## Derived from the Sipeed Primer25K dock numbering.
 ## If the pads come out swapped (player 1 <-> 2) the module rows are reversed.
 set_property -dict {PACKAGE_PIN A24 IOSTANDARD LVCMOS33}             [get_ports ds1_cs]
 set_property -dict {PACKAGE_PIN B26 IOSTANDARD LVCMOS33}             [get_ports ds1_mosi]
@@ -61,9 +61,9 @@ set_property -dict {PACKAGE_PIN C26 IOSTANDARD LVCMOS33 PULLUP TRUE} [get_ports 
 set_property -dict {PACKAGE_PIN E26 IOSTANDARD LVCMOS33}             [get_ports ds2_clk]
 
 ## >>> CM bus: this section is replaced for other modules (qmtech-k325t-cm4-radxacm3-bus.xdc, Makefile)
-## CM4 GPIO bus to the Rockchip (see ~/qmtech/PINMAP.md).
+## CM4 GPIO bus to the Rockchip.
 ## The only FPGA output on this bus is rk_miso (B9) -> Rockchip spi3 MISO (an input).
-##   Service bridge, Rockchip spi3-m1 master (/dev/spidev3.0), pins proven in ~/qmtech:
+##   Service bridge, Rockchip spi3-m1 master (/dev/spidev3.0), pins verified on the board:
 ##     CLK BCM21 A8 (GPIO4_C2), MOSI BCM20 A9 (GPIO4_C3), MISO BCM19 B9 (GPIO4_C5), CS0 BCM18 B15 (GPIO4_C6)
 set_property -dict {PACKAGE_PIN A8  IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_ports rk_sck]
 set_property -dict {PACKAGE_PIN A9  IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_ports rk_mosi]
@@ -75,8 +75,8 @@ set_property -dict {PACKAGE_PIN B9  IOSTANDARD LVCMOS33 DRIVE 8 SLEW FAST} [get_
 ## placement of the rest (a build with MISO placed far from B9 lost the link above 25 MHz).
 set_property IOB TRUE [get_ports {rk_sck rk_mosi rk_cs_n rk_miso}]
 ## The Rockchip's own picture: BT1120 (clock + 16 data) from the boot DTB's vp2 output
-## (rockchip/boot_dtb, 720x576@50 = 27 MHz), pins from the board bring-up (PINMAP.md,
-## bt1120_hdmi.xdc, verified to 74.25 MHz there).  Inputs only.
+## (rockchip/boot_dtb, 720x576@50 = 27 MHz), pins from the board bring-up
+## (verified to 74.25 MHz there).  Inputs only.
 set_property -dict {PACKAGE_PIN B10 IOSTANDARD LVCMOS33} [get_ports bt_clk]
 create_clock -period 13.468 -name bt_clk [get_ports bt_clk]
 ## B10 is not a clock-capable pin: route it to its BUFG through the fabric, as the bring-up
