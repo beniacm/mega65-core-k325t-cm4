@@ -5,7 +5,7 @@
 ## builds, and asynchronous to clock162 / clock200 / clock50 as there.  On the multiplexer output one
 ## generated clock per input, physically exclusive (only one of them drives cpuclock at a time).
 create_generated_clock -name clock54 [get_pins clocks/mmcm_adv0/CLKOUT0]
-create_generated_clock -name cpu40 -divide_by 1 -master_clock clock41 \
+create_generated_clock -name cpu40 -divide_by 1 \
   -source [get_pins cpuclk_mux.cpuclk_bufgmux/I0] [get_pins cpuclk_mux.cpuclk_bufgmux/O]
 create_generated_clock -name cpu54 -divide_by 1 -add -master_clock clock54 \
   -source [get_pins cpuclk_mux.cpuclk_bufgmux/I1] [get_pins cpuclk_mux.cpuclk_bufgmux/O]
