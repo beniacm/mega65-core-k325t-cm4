@@ -18,9 +18,9 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3` | beniacm/mega65-core-k325t-cm4 | `c58ca80ab` | flash slot 0 |
-| module daemons and tools | beniacm/mega65-k325t-cm4 | `<harness commit: to be filled in>` | Linux module, PC |
-| X16-compatible core | beniacm/x16-k325t | `<x16 commit: to be filled in>` | flash slot 1 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3` | beniacm/mega65-core-k325t-cm4 | `c58ca80ab` (tag `rig-2026-12-05` = this commit plus documentation and comments) | flash slot 0 |
+| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-05` | Linux module, PC |
+| X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-05` | flash slot 1 |
 
 ## Hardware
 
