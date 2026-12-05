@@ -7,10 +7,13 @@ use work.debugtools.all;
 entity keymapper is
   generic (
     -- cpuclock cycles per RESTORE tick (50000000/50 at 40.5 MHz, as before)
-    fiftyhz_div : integer := 50000000 / 50
+    fiftyhz_div : integer := 50000000 / 50;
+    -- K325T clock switch: the same while cpu_fast = '1' (0 = fiftyhz_div)
+    fiftyhz_div_fast : integer := 0
     );
   port (
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';
     reset_in : in std_logic;
 
     viciv_frame_indicate : in std_logic;
@@ -122,6 +125,13 @@ architecture behavioural of keymapper is
   signal restore_down_ticks : unsigned(15 downto 0) := (others => '0');  
   signal restore_up_ticks : unsigned(15 downto 0) := (others => '0');  
   signal fiftyhz_counter : unsigned(28 downto 0) := (others => '0');
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant FIFTYHZ_DIV_F : integer := or_same(fiftyhz_div_fast, fiftyhz_div);
+  signal fiftyhz_div_now : integer := fiftyhz_div;   -- of the clock selected now (cpu_fast)
   signal reset_drive : std_logic := '1';
 
   signal eth_keycode_toggle_last : std_logic := '0';
@@ -158,6 +168,7 @@ architecture behavioural of keymapper is
   end component;
   
 begin  -- behavioural
+  fiftyhz_div_now <= fiftyhz_div when cpu_fast = '0' else FIFTYHZ_DIV_F;
 
   km_input <=
                 "11111111"
@@ -321,7 +332,7 @@ begin  -- behavioural
                        and (restore_virtual or virtual_disable)
                        and (restore_widget or widget_disable);
       
-      if fiftyhz_counter /= fiftyhz_div then
+      if fiftyhz_counter /= fiftyhz_div_now then
         fiftyhz_counter <= fiftyhz_counter + 1;
       else
         fiftyhz_counter <= (others => '0');        

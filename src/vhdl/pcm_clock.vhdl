@@ -30,10 +30,13 @@ use work.debugtools.all;
 entity pcm_clock is
   generic (
     clock_frequency : integer;
+    -- K325T clock switch: the clock rate while cpu_fast = '1' (0 = clock_frequency)
+    clock_frequency_fast : integer := 0;
     sample_rate : integer := 96000
     );
   port (
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';
 
     -- PCM audio interface
     pcm_clk : out std_logic := '0';
@@ -48,8 +51,21 @@ architecture brutalist of pcm_clock is
   -- a half clock is 12.5 cycles, which doesn't work this way.
   -- The simple solution is to make the counter add the fractional part, and to
   -- add 2 each cycle instead of 1.
-  constant pcmclock_divider : integer := clock_frequency/2000000;
-  signal pcmclock_counter : integer range 0 to (pcmclock_divider + 1) := 0;
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant pcmclock_divider_s : integer := clock_frequency/2000000;
+  constant pcmclock_divider_f : integer := or_same(clock_frequency_fast, clock_frequency)/2000000;
+  function imax(a, b : integer) return integer is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+  -- of the clock selected now (cpu_fast)
+  signal pcmclock_divider : integer range 0 to imax(pcmclock_divider_s, pcmclock_divider_f) := pcmclock_divider_s;
+  signal pcmclock_counter : integer range 0 to (imax(pcmclock_divider_s, pcmclock_divider_f) + 1) := 0;
 
   constant samplerate_divider : integer := 2000000/sample_rate;
   signal eightkhz_counter : integer range 0 to (samplerate_divider + 1) := samplerate_divider - 2;
@@ -59,6 +75,8 @@ architecture brutalist of pcm_clock is
   signal cycle_count : integer := 0;
   
 begin
+
+  pcmclock_divider <= pcmclock_divider_s when cpu_fast = '0' else pcmclock_divider_f;
 
   process (cpuclock) is
   begin

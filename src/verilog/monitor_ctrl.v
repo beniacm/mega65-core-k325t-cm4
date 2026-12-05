@@ -50,7 +50,9 @@
 `define MON_CHAR_STATUS       5'h1F
 
 // BIT_DIV_RESET: UART bit-rate divisor after reset (clocks per bit - 1); 19 = 40.5 MHz / 20 = 2.025 Mbaud
-module monitor_ctrl #(parameter BIT_DIV_RESET = 19)(input clk, input reset, output reg reset_out, 
+// BIT_DIV_FAST: the same while input fast = 1 (K325T clock switch: the CPU clock is 54 MHz, 26 = 2.000
+// Mbaud); the divisor is reloaded with the matching value whenever fast changes.
+module monitor_ctrl #(parameter BIT_DIV_RESET = 19, parameter BIT_DIV_FAST = BIT_DIV_RESET)(input clk, input reset, input fast, output reg reset_out, 
                     `MARK_DEBUG input 		   write, `MARK_DEBUG input read,
 						   `MARK_DEBUG input [4:0] address, 
 						   `MARK_DEBUG input [7:0] di, output reg [7:0] do,
@@ -206,10 +208,12 @@ uart_rx_buffered rx_ctrl(.clk(clk),.bit_rate_divisor(bit_rate_divisor_reg),.UART
                 .data(rx_data), .data_ready(rx_data_ready), .data_acknowledge(rx_data_ack));
                 
 // MON_UART_BITRATE_LO, MON_UART_BITRATE_HI
+reg fast_q = 1'b0;
 always @(posedge clk)
 begin
-  if(reset)
-    bit_rate_divisor_reg <= BIT_DIV_RESET;
+  fast_q <= fast;
+  if(reset || fast != fast_q)
+    bit_rate_divisor_reg <= fast ? BIT_DIV_FAST : BIT_DIV_RESET;
   else if(write)
   begin
     if(address == `MON_UART_BITRATE_LO)

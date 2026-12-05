@@ -6,12 +6,13 @@ use work.victypes.all;
 
 
 entity uart_monitor is
-    generic ( BIT_DIV_RESET : integer := 19 );
+    generic ( BIT_DIV_RESET : integer := 19; BIT_DIV_FAST : integer := 19 );
     port (
       reset : in std_logic;
       reset_out : out std_logic := '1';
       monitor_hyper_trap : out std_logic := '1';
       clock : in std_logic;
+      fast : in std_logic := '0';
       tx : out std_logic := '1';
       rx : in  std_logic;
       bit_rate_divisor : out unsigned(15 downto 0) := to_unsigned(10,16); 

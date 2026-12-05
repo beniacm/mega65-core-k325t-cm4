@@ -45,7 +45,12 @@ entity gs4510 is
     -- chip RAM the CPU sees after reset when chipram_size is larger (K325T: 384 KB, like a
     -- real MEGA65, until $FFD71F0 bit 0 unlocks the rest)
     chipram_compat_size : integer := 393216;
-    target : mega65_target_t := mega65r2);
+    target : mega65_target_t := mega65r2;
+    -- K325T: the CPU clock is 54 MHz (fast_clock), or is switched at run time between 40.5 MHz
+    -- (compatible, after reset) and 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1) by a glitch-free
+    -- clock multiplexer driven from cpu_fast_out (clk_switch).  Both false: as before.
+    fast_clock : boolean := false;
+    clk_switch : boolean := false);
   port (
     mathclock : in std_logic;
     Clock : in std_logic;
@@ -214,6 +219,8 @@ entity gs4510 is
     chipram_dataout32 : OUT unsigned(31 DOWNTO 0) := (others => '0');
 
     cpu_leds : out std_logic_vector(3 downto 0);
+    turbo_out : out std_logic := '0';     -- clk_switch: the turbo bit ($D7E2.0 / $FFD71F1.1), read-back
+    cpu_fast_out : out std_logic := '0';  -- clk_switch: the clock select (0 = 40.5, 1 = 54 MHz)
 
     ---------------------------------------------------------------------------
     -- Control CPU speed.  Use
@@ -1024,6 +1031,13 @@ architecture Behavioural of gs4510 is
   signal state : processor_state := ResetLow;
   -- K325T extension control ($FFD71F0, cleared by reset): bit 0 = full chip RAM
   signal xchip : std_logic := '0';
+  -- K325T CPU clock (see the generics fast_clock / clk_switch)
+  signal tick_ph : unsigned(1 downto 0) := "00";
+  signal tick405 : std_logic := '1';           -- 40.5 MHz time: every cycle at 40.5 MHz, 3 of 4 at 54
+  signal turbo : std_logic := '0';             -- requested: $D7E2 bit 0 / $FFD71F1 bit 1
+  signal cpu_fast : std_logic := '0';          -- clock select (BUFGMUX_CTRL S): changed only in ProcessorHold
+  signal clksw_hold : integer range 0 to 3 := 0;      -- ProcessorHold cycles seen (saturating)
+  signal clksw_settle : integer range 0 to 15 := 0;   -- cycles still held after a select change
   -- K325T raster DMA list: XCTL ($FFD71F0) bit 1 = enable, $FFD71F4-7 = list address.
   -- Started every frame at raster line 0; a job with DMA options $D0 lo / $D1 hi suspends
   -- the list (CPU runs on) until raster >= that line, then resumes at an instruction boundary.
@@ -3128,6 +3142,14 @@ begin
               value(6) := '0';
               value(7) := trng_enable;
               return value;
+            when x"E2" =>
+              -- @IO:GS $D7E2 CPU:TURBO K325T clock-switch build: %0101001T, T = turbo (CPU clock 54 MHz
+              -- instead of 40.5 MHz); reads $FF (reserved, as before) on every other build.  Inside the
+              -- $D710-$D7FF block that freezing saves and unfreezing writes back.
+              if clk_switch then
+                return "0101001" & turbo;
+              end if;
+              return x"ff";
             when x"ff" =>
               return eth_arrest_count;
             when others => return x"ff";
@@ -3457,6 +3479,10 @@ begin
           -- @IO:GS $D7E1.1 MATH:CALCEN Enable committing of output values from math units back to math registers (clearing effectively pauses iterative formulae)
           math_unit_flags <= value;
           -- reg_math_cycle_counter <= to_unsigned(0,32); -- TODO: Should generate a reg_math_cycle_counter_reset signal
+        elsif wa(7 downto 0) = x"E2" then
+          if clk_switch then
+            turbo <= value(0);          -- K325T clock-switch build: turbo (also $FFD71F1 bit 1)
+          end if;
         elsif wa(7 downto 0) = x"E8" then
           reg_math_cycle_compare(7 downto 0) <= value;
         elsif wa(7 downto 0) = x"E9" then
@@ -3550,6 +3576,7 @@ begin
       if target = qmtechk325t and real_long_address(27 downto 4) = x"FFD71F" then
         case real_long_address(3 downto 0) is
           when x"0" => xchip <= value(0); rdma_enable <= value(1);
+          when x"1" => if clk_switch then turbo <= value(1); end if;   -- clock-switch build only
           when x"4" => rdma_list(7 downto 0) <= value;
           when x"5" => rdma_list(15 downto 8) <= value;
           when x"6" => rdma_list(23 downto 16) <= value;
@@ -4265,11 +4292,14 @@ begin
         end if;
       end if;
 
-      if sid_sample_counter /= 918 then
-        sid_sample_counter <= sid_sample_counter + 1;
-      else
-        sid_sample_counter <= 0;
-        sid_sample_toggle <= not sid_sample_toggle;
+      -- 919 ticks of 40.5 MHz time (tick405: every cycle at 40.5 MHz, 3 of 4 at 54)
+      if tick405 = '1' then
+        if sid_sample_counter /= 918 then
+          sid_sample_counter <= sid_sample_counter + 1;
+        else
+          sid_sample_counter <= 0;
+          sid_sample_toggle <= not sid_sample_toggle;
+        end if;
       end if;
 
       -- DMA-based floppy reading and writing support
@@ -4733,7 +4763,10 @@ begin
 
           report "UPDATE timing_counter = " & integer'image(to_integer(audio_dma_timing_counter(i)(23 downto 0)))
             & ", time_base = " & integer'image(to_integer(audio_dma_time_base(i)));
-          audio_dma_timing_counter(i) <= to_unsigned(to_integer(audio_dma_timing_counter(i)(23 downto 0)) + to_integer(audio_dma_time_base(i)),25);
+          -- time base in units of 40.5 MHz time (tick405), as software computes it
+          if tick405 = '1' then
+            audio_dma_timing_counter(i) <= to_unsigned(to_integer(audio_dma_timing_counter(i)(23 downto 0)) + to_integer(audio_dma_time_base(i)),25);
+          end if;
           if audio_dma_timing_counter(i)(24) = '1' then
             report "Audio DMA channel " & integer'image(i) & " marking next sample due.";
             if audio_dma_sine_wave(i)='1' then
@@ -5444,6 +5477,15 @@ begin
         fast_fetch_state <= ProcessorHold;
       end if;
 
+      -- clk_switch: a turbo request that differs from the clock select stops the CPU at the next
+      -- instruction (or DMA job) end in ProcessorHold -- the monitor's stop at an instruction
+      -- boundary -- where the select changes (process clksw); ProcessorHold resumes through
+      -- InstructionFetch once the select equals the request and the settle time has passed.
+      if clk_switch and (turbo /= cpu_fast or clksw_settle /= 0) then
+        normal_fetch_state <= ProcessorHold;
+        fast_fetch_state <= ProcessorHold;
+      end if;
+
       if mem_reading='1' then
         memory_read_value := read_data;
         report "MEMORY read value is $" & to_hstring(read_data);
@@ -5498,6 +5540,7 @@ begin
           & ", watchdog_reset=" & std_logic'image(watchdog_reset);
         reset_cpu_state;
         xchip <= '0';                           -- extensions off: a real MEGA65 again
+        turbo <= '0';                           -- 40.5 MHz again (select follows at the first hold)
         rdma_enable <= '0'; rdma_due <= '0'; rdma_active <= '0'; rdma_waiting <= '0';
       elsif phi_pause = '1' then
                                         -- Wait for time to catch up with CPU instructions when running at low
@@ -10605,6 +10648,43 @@ begin
   end process;
 
   bg_rdata <= shadow_mh_rdata when pend_mh = '1' else shadow_rdata;
+  turbo_out <= turbo;
+  cpu_fast_out <= cpu_fast;
+
+  -- tick405: 40.5 MHz time for the real-time keepers (audio DMA time base, SID-DMA pacing): every
+  -- cycle while the CPU clock is 40.5 MHz, 3 of every 4 cycles at 54 MHz (54 x 3/4 = 40.5).
+  -- clksw (clk_switch): the clock select changes only when the CPU has been in ProcessorHold (no
+  -- instruction, DMA job or hypervisor trap in progress) for 2 cycles -- so the last instruction's
+  -- final fastio strobe is over and no wait state runs -- with no monitor memory access and no
+  -- slow-device request outstanding.  The CPU then stays in ProcessorHold for 15 more cycles of
+  -- the multiplexer's output clock: BUFGMUX_CTRL changes to the new clock within three cycles of
+  -- the slower clock (UG472), so the change completes inside the hold.
+  clksw: process (clock) is
+  begin
+    if rising_edge(clock) then
+      if fast_clock and ((not clk_switch) or cpu_fast = '1') then
+        tick_ph <= tick_ph + 1;
+        if tick_ph = "10" then tick405 <= '0'; else tick405 <= '1'; end if;
+      else
+        tick_ph <= "00"; tick405 <= '1';
+      end if;
+      if clk_switch then
+        if state = ProcessorHold then
+          if clksw_hold /= 3 then clksw_hold <= clksw_hold + 1; end if;
+        else
+          clksw_hold <= 0;
+        end if;
+        if clksw_settle /= 0 then
+          clksw_settle <= clksw_settle - 1;
+        elsif turbo /= cpu_fast and state = ProcessorHold and clksw_hold >= 2
+              and monitor_mem_attention_request_drive = '0'
+              and slow_access_request_toggle_drive = slow_access_ready_toggle_buffer then
+          cpu_fast <= turbo;
+          clksw_settle <= 15;
+        end if;
+      end if;
+    end if;
+  end process;
 
   -- read_data input mux
   process (read_source, shadow_rdata, shadow_mh_rdata, slow_prefetch_data, read_data_copy)

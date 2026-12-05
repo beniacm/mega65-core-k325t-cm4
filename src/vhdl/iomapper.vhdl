@@ -9,6 +9,7 @@ use work.cputypes.all;
 entity iomapper is
   generic ( target : mega65_target_t;
             cpu_frequency : integer;
+            cpu_frequency_fast : integer := 0;  -- K325T clock switch: rate while cpu_fast = '1' (0 = same)
             num_eth_rx_buffers : integer := 4
              );
   port (cpuclock : in std_logic;
@@ -410,7 +411,9 @@ entity iomapper is
     colourram_at_dc00 : in std_logic;
     xctl_out : out unsigned(7 downto 0) := (others => '0');  -- K325T extension control
     xctl2_out : out unsigned(7 downto 0) := (others => '0'); -- K325T XCTL2 ($FFD71F1)
-    kbd_valid : in std_logic := '0';  -- K325T: the Rockchip has sent the keyboard state ($FFD71FE)
+    kbd_valid : in std_logic := '0';
+    turbo_in : in std_logic := '0';   -- K325T clock switch: gs4510's turbo bit ($FFD71F1 bit 1 read-back)
+    cpu_fast : in std_logic := '0';   -- K325T clock switch: the CPU clock is cpu_frequency_fast now  -- K325T: the Rockchip has sent the keyboard state ($FFD71FE)
     xobj_out : out unsigned(30 downto 0) := (others => '0');  -- K325T list mode v3 registers
     col_budget_out : out unsigned(15 downto 0) := (others => '0');  -- collision pair budget
     diag_sel_out : out unsigned(4 downto 0) := (others => '0');  -- K325T list mode diagnostics
@@ -704,8 +707,9 @@ begin
   access0: block
   begin
     accesskbd0: entity work.accessible_keyboard
-      generic map ( cpu_frequency => cpu_frequency )
+      generic map ( cpu_frequency => cpu_frequency, cpu_frequency_fast => cpu_frequency_fast )
       port map (
+      cpu_fast => cpu_fast,
       pixelclock => pixelclk,
       cpuclock => cpuclock,
 
@@ -932,8 +936,9 @@ begin
   block4b: block
   begin
     c65uart0: entity work.c65uart
-      generic map ( target => target, cpu_frequency => cpu_frequency )
+      generic map ( target => target, cpu_frequency => cpu_frequency, cpu_frequency_fast => cpu_frequency_fast )
       port map (
+      cpu_fast => cpu_fast,
       pixelclock => pixelclk,
       cpuclock => cpuclock,
       c65uart_cs => c65uart_cs,
@@ -1052,8 +1057,9 @@ begin
   block5: block
   begin
     kc0 : entity work.keyboard_complex
-      generic map ( cpu_frequency => cpu_frequency )
+      generic map ( cpu_frequency => cpu_frequency, cpu_frequency_fast => cpu_frequency_fast )
       port map (
+      cpu_fast => cpu_fast,
       reset_in => reset,
       matrix_mode_in => protected_hardware_in(6),
       viciv_frame_indicate => viciv_frame_indicate,
@@ -1287,8 +1293,9 @@ begin
     );
 
   audio0: entity work.audio_complex
-    generic map ( clock_frequency => cpu_frequency )
+    generic map ( clock_frequency => cpu_frequency, clock_frequency_fast => cpu_frequency_fast )
     port map (
+      cpu_fast => cpu_fast,
     cpuclock => cpuclock,
 
     volume_knob1_target => volume_knob1_target,
@@ -1392,7 +1399,7 @@ begin
   rtc_qmtech:
   if target = qmtechk325t generate
     rtc0: entity work.soft_rtc
-      generic map ( clock_frequency => cpu_frequency )
+      generic map ( clock_frequency => cpu_frequency, clock_frequency_fast => cpu_frequency_fast )
       port map (
         clock => cpuclock,
         reset_n => reset,
@@ -1411,7 +1418,7 @@ begin
         col_trunc_in => col_trunc_in, bk_full_in => bk_full_in,
         col_pidx_out => col_pidx_out, col_pdata_in => col_pdata_in,
         irq_n => rtc_irq,
-        kbd_valid_in => kbd_valid);
+        kbd_valid_in => kbd_valid, turbo_in => turbo_in, cpu_fast => cpu_fast);
   end generate;
 
   -- XXX I2C bus of the MEGAphone R4 is currently disabled, as it is tied to
@@ -1615,8 +1622,10 @@ begin
   sdcard0 : entity work.sdcardio
     generic map (
       cpu_frequency => cpu_frequency,
+      cpu_frequency_fast => cpu_frequency_fast,
       target => target )
     port map (
+      cpu_fast => cpu_fast,
     pixelclk => pixelclk,
     clock => cpuclock,
     reset => reset,

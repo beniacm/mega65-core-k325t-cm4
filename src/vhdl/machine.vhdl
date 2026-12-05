@@ -54,6 +54,10 @@ use work.cputypes.all;
 
 entity machine is
   generic (cpu_frequency : integer;
+           -- K325T clock switch: the turbo CPU clock (54000000) while cpu_frequency (40500000) is the
+           -- clock after reset; 0 = one fixed clock.  Everything that counts real time in CPU cycles
+           -- uses the rate of the clock selected at run time (cpu_fast).
+           cpu_frequency_fast : integer := 0;
            hyper_installed : boolean := false;
            target : mega65_target_t;
            num_eth_rx_buffers : integer := 4;
@@ -236,6 +240,8 @@ entity machine is
          -- K325T: the Rockchip bridge has delivered the keyboard state since configuration
          -- (soft_rtc $FFD71FE bit 0; HYPPO waits for it before its boot key checks)
          kbd_valid : in std_logic := '0';
+         -- K325T clock switch: the CPU clock select (BUFGMUX_CTRL S; 0 = cpu_frequency, 1 = fast)
+         cpu_fast : out std_logic := '0';
 
         fa_left_drain_n : out std_logic;
         fa_right_drain_n : out std_logic;
@@ -456,9 +462,10 @@ end machine;
 architecture Behavioral of machine is
 
   component uart_monitor is
-    generic ( BIT_DIV_RESET : integer := 19 );
+    generic ( BIT_DIV_RESET : integer := 19; BIT_DIV_FAST : integer := 19 );
     port (
       reset : in std_logic;
+      fast : in std_logic := '0';
       reset_out : out std_logic := '1';
       monitor_hyper_trap : out std_logic := '1';
       clock : in std_logic;
@@ -847,6 +854,15 @@ architecture Behavioral of machine is
 
   signal viciv_frame_indicate : std_logic;
   signal viciv_frame_indicate_c : std_logic := '0';  -- K325T: cpuclock copy for iomapper
+  -- K325T clock switch (cpu_frequency_fast /= 0): rate of the turbo clock, clock select, turbo bit
+  function fast_rate(f, ff : integer) return integer is
+  begin
+    if ff = 0 then return f; end if;
+    return ff;
+  end function;
+  constant CPU_HZ_FAST : integer := fast_rate(cpu_frequency, cpu_frequency_fast);
+  signal cpu_fast_i : std_logic := '0';
+  signal cpu_turbo : std_logic := '0';
 
   signal eth_hyperrupt : std_logic;
 
@@ -1164,7 +1180,9 @@ begin
   end process;
 
   cpu0: entity work.gs4510
-    generic map(target => target, chipram_size => chipram_size, chipram_1mb => chipram_1mb)
+    generic map(target => target, chipram_size => chipram_size, chipram_1mb => chipram_1mb,
+                fast_clock => target = qmtechk325t and CPU_HZ_FAST = 54000000,
+                clk_switch => target = qmtechk325t and CPU_HZ_FAST /= cpu_frequency)
     port map(
       raster_line => vicii_raster(8 downto 0),   -- K325T raster DMA list
       phi_1mhz => phi_1mhz,
@@ -1318,6 +1336,8 @@ begin
       chipram_dataout32 => chipram_data32,
 
       cpu_leds => cpu_leds,
+      turbo_out => cpu_turbo,
+      cpu_fast_out => cpu_fast_i,
 
       fastio_addr => fastio_addr,
       fastio_addr_fast => fastio_addr_fast,
@@ -1717,10 +1737,14 @@ begin
 
 
 
+  cpu_fast <= cpu_fast_i;
+
   mouse0: entity work.mouse_input
-    generic map ( amiga_timeout => integer(250000000.0 * real(cpu_frequency) / 40500000.0) )
+    generic map ( amiga_timeout => integer(250000000.0 * real(cpu_frequency) / 40500000.0),
+                  amiga_timeout_fast => integer(250000000.0 * real(CPU_HZ_FAST) / 40500000.0) )
     port map (
       clk => cpuclock,
+      cpu_fast => cpu_fast_i,
 
       phi_in_ntsc => phi_1mhz_ntsc,
 
@@ -1776,6 +1800,7 @@ begin
   iomapper0: entity work.iomapper
     generic map ( target => target,
                   cpu_frequency => cpu_frequency,
+                  cpu_frequency_fast => CPU_HZ_FAST,
                   num_eth_rx_buffers => num_eth_rx_buffers
 )
     port map (
@@ -1909,6 +1934,8 @@ begin
       hyppo_address => hyppo_address,
       xctl_out => xctl, xctl2_out => xctl2,
       kbd_valid => kbd_valid,
+      turbo_in => cpu_turbo,
+      cpu_fast => cpu_fast_i,
       xobj_out => xobj, col_budget_out => col_budget,
       diag_sel_out => rrb_diag_sel,
       diag_clr_out => rrb_diag_clr,
@@ -2171,9 +2198,11 @@ begin
   -- monitor UART after reset: cpu_frequency / 2 MHz clocks per bit (40.5 MHz: 20 = 2.025 Mbaud, as
   -- before; 54 MHz: 27 = 2.000 Mbaud), matched by rk_bridge BIT_CLKS in the K325T top
   monitor0 : uart_monitor
-    generic map ( BIT_DIV_RESET => cpu_frequency / 2000000 - 1 )
+    generic map ( BIT_DIV_RESET => cpu_frequency / 2000000 - 1,
+                  BIT_DIV_FAST => CPU_HZ_FAST / 2000000 - 1 )
     port map (
     reset => reset_combined,
+    fast => cpu_fast_i,
     reset_out => reset_monitor_drive,
 
     monitor_hyper_trap => monitor_hyper_trap,
