@@ -14,7 +14,11 @@ ENTITY slow_devices IS
     has_hyperram : std_logic := '0';
     has_c64_cartridge_port : std_logic := '0';
     has_fakecartridge : std_logic := '0';
-    target : mega65_target_t := mega65r1
+    target : mega65_target_t := mega65r1;
+    -- OPL2 FM sample divider (CPU clock cycles per sample; 814 = 40.5 MHz / 49,754 Hz) and, K325T
+    -- clock switch, the same at the fast CPU clock (0 = opl2_div)
+    opl2_div : integer := 814;
+    opl2_div_fast : integer := 0
     );
   PORT (
     ------------------------------------------------------------------------
@@ -22,6 +26,7 @@ ENTITY slow_devices IS
     ------------------------------------------------------------------------
     pixelclock : in std_logic;
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';   -- K325T clock switch: cpuclock is the fast clock now
     reset : in std_logic;
     cpu_exrom : out std_logic;
     cpu_game : out std_logic;
@@ -178,14 +183,21 @@ architecture behavioural of slow_devices is
   signal opl_kon : std_logic_vector(8 downto 0);
   signal opl_sc : std_logic;
   signal opl_sc_128 : std_logic;
+  function opl2_div_or(d, base : integer) return integer is
+  begin
+    if d = 0 then return base; end if;
+    return d;
+  end function;
 
 
 
 begin
 
   opl2fm0: entity work.opl2
+    generic map (SAMPLE_DIV => opl2_div, SAMPLE_DIV_FAST => opl2_div_or(opl2_div_fast, opl2_div))
     port map (
       clk => cpuclock,
+      fast => cpu_fast,
       reset => reset_inverted,
       opl2_we => opl_we,
       opl2_data => opl_data,

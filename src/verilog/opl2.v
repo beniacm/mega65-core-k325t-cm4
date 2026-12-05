@@ -49,9 +49,15 @@
 
 `include "opl3.vh"
 
-module opl2(
+module opl2 #(
+  // K325T clock switch: sample clock divider (clk cycles per sample) at the clock after reset and while
+  // fast = 1 (54 MHz: 1085 = 49,770 Hz); one fixed clock: 814 both (40.5 MHz / 814 = 49,754 Hz)
+  parameter SAMPLE_DIV = 814,
+  parameter SAMPLE_DIV_FAST = SAMPLE_DIV
+  )(
 	// PGS - We use the 40.5MHz MEGA65 system clock for both
   clk,       // 40.5 MHz system clock
+  fast,      // K325T clock switch: clk runs at the fast rate now (SAMPLE_DIV_FAST)
 //  clk,       // 100 MHz system clock
 //  OPL2_clk,  // 25 MHz OPL2 clock
   reset,     // active high
@@ -66,6 +72,7 @@ module opl2(
   );
 
   input         clk;
+  input         fast;
 //  input         OPL2_clk;
   input         reset;
   input         opl2_we;
@@ -87,7 +94,8 @@ module opl2(
 
   reg [7:0] opl2_reg[255:0];
 
-  reg [9:0] cntr;
+  reg [10:0] cntr;
+  wire [10:0] cntr_last = fast ? SAMPLE_DIV_FAST - 1 : SAMPLE_DIV - 1;   // of the clock selected now
   reg sample_clk_en;
 
   reg nts;
@@ -196,8 +204,8 @@ module opl2(
     // 40.5 MHz clock (40.5 MHz/814 = 49754 Hz)
 //    cntr <= cntr == 9'd502 ? 9'd0 : cntr + 1'b1;
 //      cntr <= cntr == 9'd499 ? 9'd0 : cntr + 1'b1;
-      cntr <= cntr == 10'd813 ? 9'd0 : cntr + 1'b1;
-      sample_clk_en <= cntr == 10'd0;
+      cntr <= cntr >= cntr_last ? 11'd0 : cntr + 1'b1;   // 813 at 40.5 MHz
+      sample_clk_en <= cntr == 11'd0;
       sample_clk <= ~cntr[9];
       sample_clk_128 <= ~cntr[0];
     end

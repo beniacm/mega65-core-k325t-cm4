@@ -703,10 +703,14 @@ begin
 
   slow_devices0 : entity work.slow_devices
     generic map(
-      target => qmtechk325t
+      target => qmtechk325t,
+      -- OPL2 FM sample clock: 40.5 MHz / 814 = 49,754 Hz; 54 MHz / 1085 = 49,770 Hz
+      opl2_div      => 814 * (CPU_HZ_LO / 1000) / 40500,
+      opl2_div_fast => 814 * (cpu_hz / 1000) / 40500
     )
     port map(
       cpuclock             => cpuclock,
+      cpu_fast             => cpu_fast,
       pixelclock           => pixelclock,
       reset                => reset_out,
       sector_buffer_mapped => sector_buffer_mapped,
