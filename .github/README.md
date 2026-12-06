@@ -18,7 +18,8 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3` | beniacm/mega65-core-k325t-cm4 | `c58ca80ab` (tag `rig-2026-12-05` = this commit plus documentation and comments) | flash slot 0 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch | beniacm/mega65-core-k325t-cm4 | `25f4cc1b5` (this branch = that commit plus documentation and comments); configuration data 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` | flash slot 0 |
+| patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
 | module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-05` | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-05` | flash slot 1 |
 
@@ -96,14 +97,18 @@ git clone --branch qmtech-k325t-cm4 https://github.com/beniacm/mega65-core-k325t
 cd mega65-core-k325t-cm4
 git submodule update --init
 export VIVADODIR=/opt/Xilinx/2025.2.1/Vivado    # your installation
-make bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3
-make bin/qmtech-k325t-cm4.bit                   # Luckfox Core3566
+make K325T_CPU_HZ=54000000 K325T_CLKSW=1 K325T_IMPL=extratiming \
+     K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
+     bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3, flash slot 0 (54 MHz mode below)
+make bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3, 40.5 MHz only
+make bin/qmtech-k325t-cm4.bit                   # Luckfox Core3566 (40.5 MHz only)
 ```
 
 Use `make` without `-j`. The Makefile updates the submodules on every run unless `DO_SMU=0` is
 set.
 
-Results, Radxa target at `c58ca80ab`, two builds on the same PC (Vivado 2025.2.1):
+Results of the 40.5 MHz-only build, Radxa target at `c58ca80ab` (before the 54 MHz mode), two
+builds on the same PC (Vivado 2025.2.1); the 54 MHz build is under "54 MHz CPU mode":
 
 | figure | flash slot 0 build (2026-12-04) | clean clone (2026-12-05) |
 |---|---|---|
@@ -207,11 +212,96 @@ switches them on. Full register map: header of `src/vhdl/soft_rtc.vhdl`; RRB lis
 | XCTL bit 6 | RRB list mode with a global object table (32-byte entries, up to 1023 objects): table address `$FFD71F8-$FFD71FA`, object count `$FFD71FB` / `$FFD728A-$FFD728B`, `$FFD71FC` bit 0 = keep the last snapshot |
 | XCTL bit 7 | fast token path (with bit 4) |
 | `$FFD71F1` XCTL2 bit 0 | 4 pixels per cycle painting (with XCTL bits 4 and 7) |
+| XCTL2 bit 1, `$D7E2` bit 0 | CPU at 54 MHz (54 MHz CPU mode below; cleared by reset) |
 | `$FFD71FD`, `$FFD728C` | extension level, read only: 4 |
 | `$FFD71FE` bit 0 | read only: the module has delivered the keyboard state since configuration |
 | `$FFD71A0-$FFD71C3`, `$FFD7200-$FFD728B` | object collisions (objects 0-255 / 0-1023), status, interrupt |
 | `$FFD71E0-$FFD71E3` | RRB list mode diagnostic counters |
 | `$BFFFFFC` | attic size: write 64 for 64 MB, anything else 8 MB |
+
+## 54 MHz CPU mode
+
+The slot 0 build has two real CPU clocks. After power-on and after every reset the CPU domain
+runs at 40.5 MHz, the MEGA65's clock. On request it runs at 54 MHz (x1.333). A glitch-free
+clock multiplexer (BUFGMUX_CTRL) selects between the MMCM outputs 810/20 and 810/15 MHz; neither
+mode skips cycles. Radxa target only (Makefile variables below).
+
+| switch | |
+|---|---|
+| `POKE $D7E2,1` / `POKE $D7E2,0` | `$D7E2` bit 0; reads `$52` at 40.5 MHz, `$53` at 54 MHz |
+| `$FFD71F1` bit 1 | the same bit |
+| freezer, CPU (F)REQ | entry `54MHZ` with the patched `FREEZER.M65` (known-good set); a freeze slot keeps the setting |
+
+The switch takes place at an instruction boundary once the serial monitor's UART is between
+bytes; the CPU stops for about 21 cycles (0.5 µs).
+
+At 54 MHz everything that counts CPU cycles runs 1.333x faster: BASIC, machine code, delay loops,
+and the dividers software sets in CPU cycles (buffered UARTs, microphone). The following keep their
+real-time rates: CIAs, SIDs and the 1 / 2 / 3.5 MHz speed modes (paced from the video clock),
+audio DMA and SID DMA pitch, OPL2 sample rate, HDMI audio, RTC, keyboard scan and repeat, mouse,
+SD card clock, monitor link baud rate, I2C, DualShock clock.
+
+Differences from upstream's MEGA65 timing:
+
+- Reads of the extended chip RAM `$60000-$FFFFF` (only after XCTL bit 0 unlocks 1 MB) take one
+  more cycle, in both modes and in this branch's 40.5 MHz-only build. Software using 384 KB
+  does not see it.
+- Each switch pauses the CPU for about 21 cycles.
+- At a switch, peripheral timers (SD clock, I2C, PCM audio, keyboard scan, RTC tick, DualShock
+  clock, HDMI audio sample timing) run one irregular period, then the new rate.
+
+Make variables (Radxa target):
+
+| variable | values |
+|---|---|
+| `K325T_CPU_HZ` | `40500000` (default) or `54000000` |
+| `K325T_CLKSW` | `1`: the clock switch (needs `54000000`); `0` (default): a single CPU clock |
+| `K325T_IMPL` | `default` or `extratiming` (opt Explore, the placer directive below, phys_opt / route / post-route phys_opt AggressiveExplore) |
+| `K325T_PLACE` | placer directive of `extratiming` (default `ExtraTimingOpt`) |
+| `K325T_THREADS` | Vivado threads per step (empty: Vivado's default) |
+
+The flashed bitstream was built from `25f4cc1b5` with the slot 0 command under "Commands"
+(Vivado 2025.2.1, 4 threads). A build of this branch (32 minutes) with the same version string
+(`src/version.sh`: branch, date and hour, commit) gave byte-identical configuration data; a normal
+build embeds its own version string and differs. Figures of that build:
+
+| figure | value |
+|---|---|
+| LUT / FF | 71,667 / 53,075 |
+| block RAM (RAMB36 of 445) | 425.5 |
+| configuration data | 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` |
+
+Timing as routed:
+
+| clock | setup slack | hold slack |
+|---|---|---|
+| cpu54 (54 MHz CPU) | +0.029 ns | +0.037 ns |
+| cpu40 (40.5 MHz CPU) | +6.196 ns | +0.037 ns |
+| clock162 / clock81p | +0.150 ns / +1.118 ns | |
+
+The 54 MHz margin is thin: three placements of the final netlist gave +0.000, +0.018 and
++0.029 ns. Only 54 MHz operation uses those paths. A rebuild can miss timing; then try other
+`K325T_PLACE` values.
+
+Tested on the board:
+
+- 40.5 MHz against a 40.5 MHz-only build of the same commit, both loaded alternately:
+  instructiontiming, 30 + 30 runs, 150 opcodes and 4 mixes (mix means within 0.15 %; per-opcode
+  differences within what shuffling the build labels produces); BASIC loop 3.2034 s; raster split
+  positions within the reference build's values; RESTORE taps (NMI). In simulation the CPU is
+  cycle-identical to upstream's except for the extended-RAM wait.
+- 54 MHz: BASIC loop 2.4013 s (x1.3340); chip RAM 1 MB and attic 64 MB tests; SD card save and
+  load; DMA and SID audio pitch and OPL2 sample clock unchanged; freezer and freeze slot save /
+  restore of the mode; 30-minute soak (demo and RAM tests, FPGA 53.5 -> 58.0 C).
+- Switching: 10 minutes of switches at random intervals with a DMA pattern test and serial monitor
+  traffic (about 530,000 switches, no error); a reset returns to 40.5 MHz (10 of 10).
+- From flash: the same set again, plus core switching to slot 1 and back (10 of 10).
+
+Not tested: the Luckfox target (builds 40.5 MHz only), real I2C devices (none on this board),
+a floppy drive, the buffered UARTs with a partner device, the J12 card at 54 MHz, Ethernet
+throughput at 54 MHz, temperature extremes and turbo use longer than the soaks above.
+
+K325T only: on the MEGA65's Artix-7 (-2) this CPU is estimated to close at about 46-47 MHz.
 
 ## SD buses
 
@@ -233,7 +323,7 @@ with bus 0: do not use them with a card in J12.
 - The utility menu needs OpenROM in chip RAM: after a ROM has run, opening it reloads slot 0
   from flash (a JTAG-loaded bitstream is replaced by the flash's slot 0).
 - Synthesis runs with `-no_timing_driven` (`vivado/qmtech-k325t-cm4_impl.tcl`); timing slack at
-  40.5 MHz is small (WNS above).
+  54 MHz is thin (54 MHz CPU mode).
 
 ## Following upstream
 
