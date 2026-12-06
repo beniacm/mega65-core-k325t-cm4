@@ -13,6 +13,8 @@ entity uart_monitor is
       monitor_hyper_trap : out std_logic := '1';
       clock : in std_logic;
       fast : in std_logic := '0';
+      pause_tx : in std_logic := '0';
+      uart_idle : out std_logic := '1';
       tx : out std_logic := '1';
       rx : in  std_logic;
       bit_rate_divisor : out unsigned(15 downto 0) := to_unsigned(10,16); 

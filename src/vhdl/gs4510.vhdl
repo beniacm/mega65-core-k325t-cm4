@@ -221,6 +221,8 @@ entity gs4510 is
     cpu_leds : out std_logic_vector(3 downto 0);
     turbo_out : out std_logic := '0';     -- clk_switch: the turbo bit ($D7E2.0 / $FFD71F1.1), read-back
     cpu_fast_out : out std_logic := '0';  -- clk_switch: the clock select (0 = 40.5, 1 = 54 MHz)
+    clksw_pending_out : out std_logic := '0';  -- clk_switch: a switch is requested (monitor TX pauses)
+    clksw_uart_idle : in std_logic := '1';     -- clk_switch: monitor UART RX and TX between frames
 
     ---------------------------------------------------------------------------
     -- Control CPU speed.  Use
@@ -5481,7 +5483,7 @@ begin
       -- instruction (or DMA job) end in ProcessorHold -- the monitor's stop at an instruction
       -- boundary -- where the select changes (process clksw); ProcessorHold resumes through
       -- InstructionFetch once the select equals the request and the settle time has passed.
-      if clk_switch and (turbo /= cpu_fast or clksw_settle /= 0) then
+      if clk_switch and ((turbo /= cpu_fast and clksw_uart_idle = '1') or clksw_settle /= 0) then
         normal_fetch_state <= ProcessorHold;
         fast_fetch_state <= ProcessorHold;
       end if;
@@ -10650,15 +10652,19 @@ begin
   bg_rdata <= shadow_mh_rdata when pend_mh = '1' else shadow_rdata;
   turbo_out <= turbo;
   cpu_fast_out <= cpu_fast;
+  clksw_pending_out <= '1' when clk_switch and turbo /= cpu_fast else '0';
 
   -- tick405: 40.5 MHz time for the real-time keepers (audio DMA time base, SID-DMA pacing): every
   -- cycle while the CPU clock is 40.5 MHz, 3 of every 4 cycles at 54 MHz (54 x 3/4 = 40.5).
   -- clksw (clk_switch): the clock select changes only when the CPU has been in ProcessorHold (no
   -- instruction, DMA job or hypervisor trap in progress) for 2 cycles -- so the last instruction's
   -- final fastio strobe is over and no wait state runs -- with no monitor memory access and no
-  -- slow-device request outstanding.  The CPU then stays in ProcessorHold for 15 more cycles of
-  -- the multiplexer's output clock: BUFGMUX_CTRL changes to the new clock within three cycles of
-  -- the slower clock (UG472), so the change completes inside the hold.
+  -- slow-device request outstanding, and with the monitor UART's receiver and transmitter both
+  -- between frames (clksw_uart_idle; the monitor starts no new TX frame while a switch is pending).
+  -- The hold is only requested while the UART is idle, so the CPU is never stalled waiting for it:
+  -- if a frame starts first, the hold is released and the next instruction end tries again.
+  -- After the change the CPU stays in ProcessorHold for 15 more cycles of the multiplexer's output
+  -- clock: BUFGMUX_CTRL changes to the new clock within three cycles of the slower clock (UG472).
   clksw: process (clock) is
   begin
     if rising_edge(clock) then
@@ -10677,6 +10683,7 @@ begin
         if clksw_settle /= 0 then
           clksw_settle <= clksw_settle - 1;
         elsif turbo /= cpu_fast and state = ProcessorHold and clksw_hold >= 2
+              and clksw_uart_idle = '1'
               and monitor_mem_attention_request_drive = '0'
               and slow_access_request_toggle_drive = slow_access_ready_toggle_buffer then
           cpu_fast <= turbo;

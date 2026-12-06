@@ -466,6 +466,8 @@ architecture Behavioral of machine is
     port (
       reset : in std_logic;
       fast : in std_logic := '0';
+      pause_tx : in std_logic := '0';
+      uart_idle : out std_logic := '1';
       reset_out : out std_logic := '1';
       monitor_hyper_trap : out std_logic := '1';
       clock : in std_logic;
@@ -863,6 +865,8 @@ architecture Behavioral of machine is
   constant CPU_HZ_FAST : integer := fast_rate(cpu_frequency, cpu_frequency_fast);
   signal cpu_fast_i : std_logic := '0';
   signal cpu_turbo : std_logic := '0';
+  signal clksw_pending : std_logic := '0';   -- gs4510: a clock switch is requested (monitor TX pauses)
+  signal mon_uart_idle : std_logic := '1';   -- monitor UART RX and TX between frames
 
   signal eth_hyperrupt : std_logic;
 
@@ -1338,6 +1342,8 @@ begin
       cpu_leds => cpu_leds,
       turbo_out => cpu_turbo,
       cpu_fast_out => cpu_fast_i,
+      clksw_pending_out => clksw_pending,
+      clksw_uart_idle => mon_uart_idle,
 
       fastio_addr => fastio_addr,
       fastio_addr_fast => fastio_addr_fast,
@@ -2203,6 +2209,8 @@ begin
     port map (
     reset => reset_combined,
     fast => cpu_fast_i,
+    pause_tx => clksw_pending,
+    uart_idle => mon_uart_idle,
     reset_out => reset_monitor_drive,
 
     monitor_hyper_trap => monitor_hyper_trap,
