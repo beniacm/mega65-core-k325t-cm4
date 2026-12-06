@@ -119,7 +119,7 @@ begin  -- behavioural
         
       -- Sample bit in the middle of the frame
       if rx_state = WaitingForMidBit
-        and bit_timer = '0' & bit_rate_divisor(23 downto 1) then
+        and bit_timer >= '0' & bit_rate_divisor(23 downto 1) then  -- >= (not =): the divisor may drop below the count (K325T clock switch)
 --        report "UART"&name&": reached mid bit point, bit = " & integer'image(bit_position) severity note;
         -- Reached mid bit
         rx_data(bit_position) <= uart_rx_bit;
