@@ -18,10 +18,10 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch | beniacm/mega65-core-k325t-cm4 | `25f4cc1b5` (this branch = that commit plus documentation and comments); configuration data 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` | flash slot 0 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-06`; built at `25f4cc1b5` (this branch = that commit plus documentation and comments); configuration data 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` | flash slot 0 |
 | patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
-| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-05` | Linux module, PC |
-| X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-05` | flash slot 1 |
+| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-06` | Linux module, PC |
+| X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-06` | flash slot 1 |
 
 ## Hardware
 
