@@ -2159,7 +2159,7 @@ begin  -- behavioural
 
 
       -- Check 16KHz timer to see if we need to do anything
-      if counter_16khz /= cycles_per_16khz then
+      if counter_16khz < cycles_per_16khz then   -- < (not /=): a switch to the slower clock may leave it above
         counter_16khz <= counter_16khz + 1;
       else
         counter_16khz <= 0;

@@ -134,7 +134,7 @@ begin
           end if;
         end if;
         button_counter <= button_counter + 1;
-        if button_counter = button_limit then
+        if button_counter >= button_limit then   -- >= (not =): a clock switch may leave it above
           -- Toggle OSK          
           button_counter <= 0;
 

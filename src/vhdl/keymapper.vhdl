@@ -332,7 +332,7 @@ begin  -- behavioural
                        and (restore_virtual or virtual_disable)
                        and (restore_widget or widget_disable);
       
-      if fiftyhz_counter /= fiftyhz_div_now then
+      if fiftyhz_counter < fiftyhz_div_now then   -- < (not /=): a clock switch may leave it above
         fiftyhz_counter <= fiftyhz_counter + 1;
       else
         fiftyhz_counter <= (others => '0');        
