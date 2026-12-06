@@ -1332,12 +1332,11 @@ $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc 
 #
 # K325T_CPU_HZ (Radxa target only): the MEGA65 CPU clock.
 #   40500000 (default): 810/20 MHz, the MEGA65's 40.5 MHz.
-#   54000000: 810/15 MHz (2:3 against the 81 MHz pixel clock).  By default the CPU then runs only
-#             3 of every 4 cycles on average (the same speed as 40.5 MHz); setting $FFD71F1 bit 1
-#             (turbo) lets it run every cycle.  Everything that counts real time in CPU cycles is
-#             derived from this value (top generic cpu_hz).
-# NB: this branch carries the 1 MB chip RAM change made for 54 MHz (reads of $60000-$FFFFF take one
-# more cycle), so its 40.5 MHz build is a regression twin for testing, not a release candidate.
+#   54000000: 810/15 MHz (2:3 against the 81 MHz pixel clock).  Without K325T_CLKSW=1 the CPU then
+#             runs only 3 of every 4 cycles on average (the same speed as 40.5 MHz); setting
+#             $FFD71F1 bit 1 (turbo) lets it run every cycle.  Everything that counts real time in
+#             CPU cycles is derived from this value (top generic cpu_hz).
+# Every K325T build of this branch reads the extended chip RAM ($60000-$FFFFF) with one wait cycle.
 # K325T_CLKSW=1 (needs K325T_CPU_HZ=54000000): a real clock switch instead -- the CPU domain runs on
 #   a 40.5 MHz clock after reset (compatible: the 40.5 MHz build's timing) and on 54 MHz while
 #   $D7E2 bit 0 / $FFD71F1 bit 1 (turbo) is set, through a glitch-free BUFGMUX_CTRL; real-time
@@ -1348,7 +1347,8 @@ $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc 
 # (default ExtraTimingOpt; e.g. Explore, ExtraPostPlacementOpt, EarlyBlockPlacement -- the result
 # changes with the netlist, so try a few when a build misses).  K325T_THREADS: Vivado threads per
 # step (empty = default).  The settings are kept in vivado/qmtech-k325t-cm4-radxacm3.setting; changing one regenerates
-# the project.  54 MHz build: make K325T_CPU_HZ=54000000 K325T_IMPL=extratiming bin/qmtech-k325t-cm4-radxacm3.bit
+# the project.  Flash slot 0 build (clock switch): make K325T_CPU_HZ=54000000 K325T_CLKSW=1
+# K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 bin/qmtech-k325t-cm4-radxacm3.bit
 K325T_CPU_HZ ?= 40500000
 K325T_IMPL ?= default
 K325T_PLACE ?= ExtraTimingOpt
