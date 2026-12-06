@@ -113,7 +113,6 @@ ARCHITECTURE logic OF i2c_master IS
   
 BEGIN
 
-  divider <= divider_s when fast = '0' else divider_f;
   divider_minus_1 <= divider - 1;
   divider2_minus_1 <= divider*2-1;
   divider2 <= divider*2;
@@ -129,8 +128,11 @@ BEGIN
       count := 0;
     ELSIF(clk'EVENT AND clk = '1') THEN
       data_clk_prev <= data_clk;          --store previous value of data clock
-      IF(count >= divider*4-1) THEN       --end of timing cycle (>=: after a switch to the slower clock)
+      IF(count >= divider*4-1) THEN       --end of timing cycle
         count := 0;                       --reset timer
+        -- K325T clock switch: the divider of the selected clock is taken only here, at the start of an
+        -- SCL cycle, so a cycle in progress keeps its quarter boundaries (no shortened SCL phase / glitch)
+        IF(fast = '1') THEN divider <= divider_f; ELSE divider <= divider_s; END IF;
       ELSIF(stretch = '0') THEN           --clock stretching from slave not detected
         count := count + 1;               --continue clock generation timing
       END IF;
