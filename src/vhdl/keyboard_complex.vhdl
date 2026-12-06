@@ -5,8 +5,15 @@ use Std.TextIO.all;
 use work.debugtools.all;
 
 entity keyboard_complex is
+  generic (
+    -- CPU clock (K325T: 40.5 or 54 MHz); the literals below are scaled from their 40.5 MHz values
+    cpu_frequency : integer := 40500000;
+    -- K325T clock switch: the CPU clock rate while cpu_fast = '1' (0 = cpu_frequency)
+    cpu_frequency_fast : integer := 0
+    );
   port (
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';
     reset_in : in std_logic;
     matrix_mode_in : in std_logic;
     matrix_disable_modifiers : in std_logic;
@@ -115,6 +122,12 @@ entity keyboard_complex is
 end entity keyboard_complex;
 
 architecture behavioural of keyboard_complex is
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant CPU_F : integer := or_same(cpu_frequency_fast, cpu_frequency);   -- K325T clock switch
 
   signal virtual_matrix_col : std_logic_vector(7 downto 0);
 
@@ -210,8 +223,12 @@ begin
     eth_hyperrupt_out => eth_hyperrupt
     );
 
-  keymapper0:   entity work.keymapper port map(
+  keymapper0:   entity work.keymapper
+    generic map (fiftyhz_div => integer(real(50000000 / 50) * real(cpu_frequency) / 40500000.0),
+                 fiftyhz_div_fast => integer(real(50000000 / 50) * real(CPU_F) / 40500000.0))
+    port map(
     cpuclock => cpuclock,
+    cpu_fast => cpu_fast,
     reset_in => reset_in,
     matrix_mode_in => matrix_mode_in,
     viciv_frame_indicate => viciv_frame_indicate,
@@ -291,10 +308,13 @@ begin
 
   ascii0: entity work.matrix_to_ascii
     generic map(
-      clock_frequency => 50000000
+      -- 50000000 at 40.5 MHz (as before: the scan runs at ~810 Hz there), scaled with the clock
+      clock_frequency => integer(50000000.0 * real(cpu_frequency) / 40500000.0),
+      clock_frequency_fast => integer(50000000.0 * real(CPU_F) / 40500000.0)
       )
     port map(
       Clk => cpuclock,
+      cpu_fast => cpu_fast,
       reset_in => reset_in,
 
       matrix_col => matrix_combined_col,

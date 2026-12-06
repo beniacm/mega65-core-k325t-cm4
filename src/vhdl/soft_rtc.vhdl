@@ -17,7 +17,10 @@
 --   glyph rows as two 32-bit chip RAM reads); bit 3 = unpainted pixels show as background (VIC-IV:
 --   no stale raster buffer pixels, lines run to the full text width)
 -- $FFD71F1: XCTL2 (read/write, cleared by reset): bit 0 = 4 px painting (VIC-IV, with XCTL bits 4
---   and 7: the painter writes four pixels per cycle); bits 7..1 reserved, read 0
+--   and 7: the painter writes four pixels per cycle); bit 1 = turbo (clock-switch build: the CPU clock
+--   is 54 MHz instead of 40.5 MHz, i.e. 1.33x; stored in the CPU (it snoops the write; also $D7E2
+--   bit 0), reads 0 on other builds); bits 6..2 reserved, read 0; bit 7 (read only) = 1 when a 54 MHz
+--   CPU clock exists (turbo has an effect)
 -- $FFD71F4-$FFD71F7: raster DMA list address (28 bits, little endian)
 -- $FFD71F8-$FFD71FA: list mode v3 object table address in chip RAM (20 bits, little endian)
 -- $FFD71FB: number of objects, low byte (a write also clears the high bits: 0..255 for old
@@ -91,9 +94,12 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity soft_rtc is
-  generic ( clock_frequency : integer );
+  generic ( clock_frequency : integer;
+            -- K325T clock switch: the clock rate while cpu_fast = '1' (0 = clock_frequency)
+            clock_frequency_fast : integer := 0 );
   port (
     clock        : in  std_logic;
+    cpu_fast     : in  std_logic := '0';
     reset_n      : in  std_logic := '1';   -- CPU reset: clears XCTL
     cs           : in  std_logic;
     fastio_addr  : in  unsigned(19 downto 0);
@@ -102,7 +108,7 @@ entity soft_rtc is
     fastio_wdata : in  unsigned(7 downto 0);
     fastio_rdata : out unsigned(7 downto 0);
     xctl_out     : out unsigned(7 downto 0);
-    xctl2_out    : out unsigned(7 downto 0);    -- $FFD71F1 (bit 0 only)
+    xctl2_out    : out unsigned(7 downto 0);    -- $FFD71F1 (bits 0 and 1)
     xobj_out     : out unsigned(30 downto 0);   -- list mode v3 (VIC-IV): hold & count & table
     col_budget_out : out unsigned(15 downto 0);  -- pair budget per collision pass
     diag_sel_out : out unsigned(4 downto 0);    -- list mode diagnostic counters (VIC-IV)
@@ -118,7 +124,8 @@ entity soft_rtc is
     col_pidx_out : out unsigned(9 downto 0);
     col_pdata_in : in  unsigned(9 downto 0) := (others => '1');
     irq_n        : out std_logic := '1';         -- collision IRQ (active low, to the CPU)
-    kbd_valid_in : in  std_logic := '0'          -- $FFD71FE bit 0 (rk_bridge input_valid, cpuclk)
+    kbd_valid_in : in  std_logic := '0';         -- $FFD71FE bit 0 (rk_bridge input_valid, cpuclk)
+    turbo_in     : in  std_logic := '0'          -- $FFD71F1 bit 1: gs4510's turbo bit (also $D7E2 bit 0)
   );
 end entity;
 
@@ -127,14 +134,38 @@ architecture rtl of soft_rtc is
   signal day, month     : unsigned(7 downto 0) := x"00";       -- BCD; 0 = not set
   signal year           : unsigned(7 downto 0) := x"00";       -- BCD, 20yy
   signal dow            : unsigned(7 downto 0) := x"00";
-  signal tick_cnt       : integer range 0 to clock_frequency - 1 := 0;
+  -- 1 s tick in units that are the same real time at both clock rates (K325T clock switch): a cycle
+  -- adds TICK_W_S (clock after reset) or TICK_W_F (cpu_fast = '1'); one fixed clock: 1 per cycle, a
+  -- second = clock_frequency cycles as before.  40.5 / 54 MHz: 4 / 3, TICK_LIMIT = 162,000,000.
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  function gcd(a0, b0 : integer) return integer is
+    variable a : integer := a0; variable b : integer := b0; variable t : integer;
+  begin
+    while b /= 0 loop t := a mod b; a := b; b := t; end loop;
+    return a;
+  end function;
+  constant CLK_F      : integer := or_same(clock_frequency_fast, clock_frequency);
+  constant TICK_G     : integer := gcd(clock_frequency, CLK_F);
+  constant TICK_W_S   : integer := CLK_F / TICK_G;
+  constant TICK_W_F   : integer := clock_frequency / TICK_G;
+  constant TICK_LIMIT : integer := clock_frequency * TICK_W_S;
+  signal tick_cnt       : integer range 0 to TICK_LIMIT - 1 := 0;
   signal xctl           : unsigned(7 downto 0) := x"00";       -- $FFD71F0
   signal xctl2          : std_logic := '0';                    -- $FFD71F1 bit 0
   constant XCTL_BITS    : unsigned(7 downto 0) := x"FF";       -- implemented bits
   -- $FFD71FD: K325T extension level (1 = XCTL bits 0-7 incl. bit 3; 2 = + collides-with mask
   -- (+15) and the list mode expansion overlapping the painting, 2 KB list rows)
   -- 3 = list mode v3 (32-byte entries, 1023 objects, buckets, circles, budget, $FFD72xx)
-  constant K325T_LEVEL  : unsigned(7 downto 0) := x"04";   -- 4: XCTL2 ($FFD71F1) bit 0, 4 px painting
+  constant K325T_LEVEL  : unsigned(7 downto 0) := x"05";   -- 4: XCTL2 ($FFD71F1) bit 0, 4 px painting; 5: XCTL2 bits 1 (turbo) and 7 (54 MHz)
+  function fast54_bit(f : integer) return std_logic is
+  begin
+    if f > 40500000 then return '1'; end if;
+    return '0';
+  end function;
   type rdl_t is array (0 to 3) of unsigned(7 downto 0);
   signal rdma_list      : rdl_t := (others => x"00");          -- $FFD71F4-7
   signal obj_tab        : rdl_t := (others => x"00");          -- $FFD71F8-B (B: count)
@@ -152,6 +183,9 @@ architecture rtl of soft_rtc is
   signal col_any, col_pend, col_irqen, col_ctr : std_logic := '0';
   signal bk_fs          : std_logic_vector(1 downto 0) := "00";
   signal col_pidx       : unsigned(9 downto 0) := (others => '0');
+  -- the collision partner answer (pixel clock register in rrb_list_expander) taken into this
+  -- clock before the read mux, so the pixel -> CPU crossing carries no logic
+  signal col_pdata_q    : unsigned(9 downto 0) := (others => '1');
 
   -- BCD + 1 (no range check)
   function bcd_inc(v : unsigned(7 downto 0)) return unsigned is
@@ -182,7 +216,7 @@ architecture rtl of soft_rtc is
   end function;
 begin
   xctl_out <= xctl;
-  xctl2_out <= "0000000" & xctl2;
+  xctl2_out <= "000000" & turbo_in & xctl2;
   xobj_out <= obj_hold & obj_cnt_hi & obj_tab(3) & obj_tab(2)(3 downto 0) & obj_tab(1) & obj_tab(0);
   col_budget_out <= col_budget;
   cs71 <= cs when fastio_addr(11 downto 8) = x"1" else '0';
@@ -194,8 +228,8 @@ begin
 
   -- reads: combinational onto the shared fastio bus, 'Z' when not selected
   process (cs71, cs72, fastio_read, fastio_addr, sec, min, hour, day, month, year, dow, xctl, rdma_list, obj_tab, obj_hold, diag_sel, diag_v2,
-           col_cbits, col_ccount, col_any, col_pend, col_irqen, col_pidx, col_pdata_in, col_ctr, bk_fs,
-           col_budget, obj_cnt_hi, kbd_valid_in) is
+           col_cbits, col_ccount, col_any, col_pend, col_irqen, col_pidx, col_pdata_q, col_ctr, bk_fs,
+           col_budget, obj_cnt_hi, kbd_valid_in, turbo_in) is
     variable n : integer range 0 to 31;
     variable m : integer range 0 to 127;
   begin
@@ -210,10 +244,10 @@ begin
           when x"83" => fastio_rdata <= "000000" & col_pidx(9 downto 8);
           when x"84" =>
             if col_cbits(to_integer(col_pidx)) = '0' then fastio_rdata <= x"FF";
-            else fastio_rdata <= col_pdata_in(7 downto 0); end if;
+            else fastio_rdata <= col_pdata_q(7 downto 0); end if;
           when x"85" =>
             if col_cbits(to_integer(col_pidx)) = '0' then fastio_rdata <= x"03";
-            else fastio_rdata <= "000000" & col_pdata_in(9 downto 8); end if;
+            else fastio_rdata <= "000000" & col_pdata_q(9 downto 8); end if;
           when x"86" => fastio_rdata <= col_ccount(7 downto 0);
           when x"87" => fastio_rdata <= "000000" & col_ccount(9 downto 8);
           when x"88" => fastio_rdata <= col_budget(7 downto 0);
@@ -235,10 +269,10 @@ begin
         when x"C0" => fastio_rdata <= col_pend & "00000" & col_irqen & col_any;
         when x"C1" => fastio_rdata <= col_pidx(7 downto 0);
         when x"C2" =>
-          if col_cbits(to_integer(col_pidx)) = '0' or col_pdata_in(9 downto 8) /= "00" then
+          if col_cbits(to_integer(col_pidx)) = '0' or col_pdata_q(9 downto 8) /= "00" then
             fastio_rdata <= x"FF";
           else
-            fastio_rdata <= col_pdata_in(7 downto 0);
+            fastio_rdata <= col_pdata_q(7 downto 0);
           end if;
         when x"C3" =>
           if col_ccount > 255 then fastio_rdata <= x"FF";
@@ -254,7 +288,7 @@ begin
         when x"E1" => fastio_rdata <= diag_v2(7 downto 0);
         when x"E2" => fastio_rdata <= diag_v2(15 downto 8);
         when x"F0" => fastio_rdata <= xctl;
-        when x"F1" => fastio_rdata <= "0000000" & xctl2;
+        when x"F1" => fastio_rdata <= fast54_bit(CLK_F) & "00000" & turbo_in & xctl2;
         when x"F4" => fastio_rdata <= rdma_list(0);
         when x"F5" => fastio_rdata <= rdma_list(1);
         when x"F6" => fastio_rdata <= rdma_list(2);
@@ -284,7 +318,7 @@ begin
       elsif cs71 = '1' and fastio_write = '1' and fastio_addr(7 downto 0) = x"F0" then
         xctl <= fastio_wdata and XCTL_BITS;
       elsif cs71 = '1' and fastio_write = '1' and fastio_addr(7 downto 0) = x"F1" then
-        xctl2 <= fastio_wdata(0);
+        xctl2 <= fastio_wdata(0);       -- bit 1 (turbo) is stored in gs4510 (snooped write)
       elsif cs71 = '1' and fastio_write = '1' and fastio_addr(7 downto 2) = "111110" then
         obj_tab(to_integer(fastio_addr(1 downto 0))) <= fastio_wdata;
         if fastio_addr(1 downto 0) = "11" then obj_cnt_hi <= "00"; end if;   -- $FFD71FB
@@ -300,6 +334,7 @@ begin
         obj_hold <= fastio_wdata(0);
       end if;
       diag_v1 <= diag_val_in; diag_v2 <= diag_v1;
+      col_pdata_q <= col_pdata_in;
       -- collisions: a new result (the pixel-clock side toggles after copying it into its read
       -- buffer, which then stays stable for the rest of the frame)
       col_ts <= col_ts(1 downto 0) & col_toggle_in;
@@ -349,10 +384,16 @@ begin
           when x"16" => dow   <= fastio_wdata and x"07";
           when others => null;
         end case;
-      elsif tick_cnt /= clock_frequency - 1 then
-        tick_cnt <= tick_cnt + 1;
+      elsif cpu_fast = '0' and tick_cnt < TICK_LIMIT - TICK_W_S then
+        tick_cnt <= tick_cnt + TICK_W_S;
+      elsif cpu_fast = '1' and tick_cnt < TICK_LIMIT - TICK_W_F then
+        tick_cnt <= tick_cnt + TICK_W_F;
       else
-        tick_cnt <= 0;
+        if cpu_fast = '0' then
+          tick_cnt <= tick_cnt + TICK_W_S - TICK_LIMIT;
+        else
+          tick_cnt <= tick_cnt + TICK_W_F - TICK_LIMIT;
+        end if;
         if day /= x"00" then                       -- runs once it has been set
           carry := sec = x"59";
           if carry then sec <= x"00"; else sec <= bcd_inc(sec); end if;

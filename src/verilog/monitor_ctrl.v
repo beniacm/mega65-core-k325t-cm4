@@ -49,7 +49,12 @@
 `define MON_CHAR_INOUT        5'h1E       // Hypervisor character input/output
 `define MON_CHAR_STATUS       5'h1F
 
-module monitor_ctrl(input clk, input reset, output reg reset_out, 
+// BIT_DIV_RESET: UART bit-rate divisor after reset (clocks per bit - 1); 19 = 40.5 MHz / 20 = 2.025 Mbaud
+// BIT_DIV_FAST: the same while input fast = 1 (K325T clock switch: the CPU clock is 54 MHz, 26 = 2.000
+// Mbaud); the divisor is reloaded with the matching value whenever fast changes.
+// pause_tx (K325T clock switch pending): no new TX frame starts (status shows TX busy); uart_idle: the
+// receiver and the transmitter are both between frames, so the divisor may change.
+module monitor_ctrl #(parameter BIT_DIV_RESET = 19, parameter BIT_DIV_FAST = BIT_DIV_RESET)(input clk, input reset, input fast, input pause_tx, output uart_idle, output reg reset_out, 
                     `MARK_DEBUG input 		   write, `MARK_DEBUG input read,
 						   `MARK_DEBUG input [4:0] address, 
 						   `MARK_DEBUG input [7:0] di, output reg [7:0] do,
@@ -201,14 +206,18 @@ reg uart_char_waiting;
 UART_TX_CTRL tx_ctrl(.SEND(tx_send),.BIT_TMR_MAX(bit_rate_divisor_reg),
                      .DATA(tx_data),.CLK(clk),.READY(tx_ready),.UART_TX(tx));
                      
+wire rx_idle;
 uart_rx_buffered rx_ctrl(.clk(clk),.bit_rate_divisor(bit_rate_divisor_reg),.UART_RX(rx),
-                .data(rx_data), .data_ready(rx_data_ready), .data_acknowledge(rx_data_ack));
+                .data(rx_data), .data_ready(rx_data_ready), .data_acknowledge(rx_data_ack), .between_frames(rx_idle));
+assign uart_idle = rx_idle & tx_ready & ~tx_send;
                 
 // MON_UART_BITRATE_LO, MON_UART_BITRATE_HI
+reg fast_q = 1'b0;
 always @(posedge clk)
 begin
-  if(reset)
-    bit_rate_divisor_reg <= (40000000/2000000) - 1;
+  fast_q <= fast;
+  if(reset || fast != fast_q)
+    bit_rate_divisor_reg <= fast ? BIT_DIV_FAST : BIT_DIV_RESET;
   else if(write)
   begin
     if(address == `MON_UART_BITRATE_LO)
@@ -230,7 +239,7 @@ begin
   begin
     // tx_send is automatically set to 1 for one clock cycle whenever 
     // UART TX data register is written to.
-    if(address == `MON_UART_TX && write)
+    if(address == `MON_UART_TX && write)   // (pause_tx only masks the ready bit: a write is never dropped)
     begin
       tx_data <= di;
       tx_send <= 1;
@@ -615,7 +624,7 @@ begin
   `MON_UART_RX:          do <= rx_data;
     `MON_KEYBOARD_RX:    do <= uart_char;    
 //  `MON_UART_TX:          do <= tx_data;
-  `MON_UART_STATUS:      do <= { rx_data_ready & ~rx_data_ack, tx_ready, uart_char_waiting, 5'b00000}; // Once we ack, mask off data ready bit.
+  `MON_UART_STATUS:      do <= { rx_data_ready & ~rx_data_ack, tx_ready & ~pause_tx, uart_char_waiting, 5'b00000}; // Once we ack, mask off data ready bit.
   `MON_STATE_CNT:        do <= { secure_mode_from_cpu, 2'b00, cpu_state_write_index_reg };
   
 //  `MON_WATCH_ADDR0:      do <= monitor_watch[7:0];

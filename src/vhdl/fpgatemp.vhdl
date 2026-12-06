@@ -30,8 +30,10 @@ library UNISIM;
 use UNISIM.VComponents.all;
 
 entity fpgatemp is
-	 Generic ( DELAY_CYCLES : natural := 480 ); -- 10us @ 48 Mhz
+	 Generic ( DELAY_CYCLES : natural := 480;  -- 10us @ 48 Mhz
+	           DELAY_CYCLES_FAST : natural := 0 ); -- K325T clock switch: while fast = '1' (0 = DELAY_CYCLES)
     Port ( clk : in  STD_LOGIC;
+           fast : in STD_LOGIC := '0';
            rst : in  STD_LOGIC;
            temp : out  STD_LOGIC_VECTOR (11 downto 0));
 end fpgatemp;
@@ -40,9 +42,18 @@ architecture Behavioral of fpgatemp is
 
 signal den_in, drdy_out : std_logic;
 signal do_out : std_logic_vector(15 downto 0);
-signal delay_cnt : natural range 0 to DELAY_CYCLES := DELAY_CYCLES;
+function dmax(a, b : natural) return natural is
+begin
+	if a > b then return a; end if;
+	return b;
+end function;
+constant DELAY_F : natural := DELAY_CYCLES_FAST + DELAY_CYCLES * boolean'pos(DELAY_CYCLES_FAST = 0);
+signal delay_now : natural range 0 to dmax(DELAY_CYCLES, DELAY_F) := DELAY_CYCLES;   -- of the clock selected now
+signal delay_cnt : natural range 0 to dmax(DELAY_CYCLES, DELAY_F) := DELAY_CYCLES;
 
 begin
+
+delay_now <= DELAY_CYCLES when fast = '0' else DELAY_F;
 
 -----------------
 -- XADC primitive
@@ -118,10 +129,10 @@ begin
 		-- Capture at 10us rate
 		if (rst = '1') then
 			den_in <= '0';
-			delay_cnt <= DELAY_CYCLES;
+			delay_cnt <= delay_now;
 		elsif (delay_cnt = 0) then
 			den_in <= '1';
-			delay_cnt <= DELAY_CYCLES;
+			delay_cnt <= delay_now;
 		else
 			den_in <= '0';
 			delay_cnt <= delay_cnt - 1;

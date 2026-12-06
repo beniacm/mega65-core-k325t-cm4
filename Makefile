@@ -1326,13 +1326,50 @@ preliminaries: $(VERILOGSRCDIR)/monitor_mem.v $(M65VHDL)
 
 # QMTech K325T with a Radxa CM3 instead of the Luckfox Core3566: the same design with the CM bus
 # section of the pin file replaced and the module's picture as BT.656 (top generic bt656).
-$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc Makefile
+$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	awk -v f=$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc '/^## >>> CM bus/ { while ((getline l < f) > 0) print l; skip=1; next } /^## <<< CM bus/ { skip=0; next } !skip' $< > $@
-vivado/qmtech-k325t-cm4-radxacm3_gen.tcl:	vivado/qmtech-k325t-cm4_gen.tcl $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc Makefile
+	if [ "$(K325T_CLKSW)" = 1 ]; then cat $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc >> $@; fi
+#
+# K325T_CPU_HZ (Radxa target only): the MEGA65 CPU clock.
+#   40500000 (default): 810/20 MHz, the MEGA65's 40.5 MHz.
+#   54000000: 810/15 MHz (2:3 against the 81 MHz pixel clock).  By default the CPU then runs only
+#             3 of every 4 cycles on average (the same speed as 40.5 MHz); setting $FFD71F1 bit 1
+#             (turbo) lets it run every cycle.  Everything that counts real time in CPU cycles is
+#             derived from this value (top generic cpu_hz).
+# NB: this branch carries the 1 MB chip RAM change made for 54 MHz (reads of $60000-$FFFFF take one
+# more cycle), so its 40.5 MHz build is a regression twin for testing, not a release candidate.
+# K325T_CLKSW=1 (needs K325T_CPU_HZ=54000000): a real clock switch instead -- the CPU domain runs on
+#   a 40.5 MHz clock after reset (compatible: the 40.5 MHz build's timing) and on 54 MHz while
+#   $D7E2 bit 0 / $FFD71F1 bit 1 (turbo) is set, through a glitch-free BUFGMUX_CTRL; real-time
+#   counters follow the selected clock (top generic clk_switch, pin file + qmtech-k325t-cm4-clksw.xdc).
+# K325T_IMPL: default (Vivado defaults, as before) or extratiming (opt_design Explore, place_design
+# ExtraTimingOpt, phys_opt_design / route_design / post-route phys_opt_design AggressiveExplore:
+# the flow that closed timing at 54 MHz).  K325T_PLACE: the placer directive of the extratiming flow
+# (default ExtraTimingOpt; e.g. Explore, ExtraPostPlacementOpt, EarlyBlockPlacement -- the result
+# changes with the netlist, so try a few when a build misses).  K325T_THREADS: Vivado threads per
+# step (empty = default).  The settings are kept in vivado/qmtech-k325t-cm4-radxacm3.setting; changing one regenerates
+# the project.  54 MHz build: make K325T_CPU_HZ=54000000 K325T_IMPL=extratiming bin/qmtech-k325t-cm4-radxacm3.bit
+K325T_CPU_HZ ?= 40500000
+K325T_IMPL ?= default
+K325T_PLACE ?= ExtraTimingOpt
+K325T_THREADS ?=
+K325T_CLKSW ?= 0
+K325T_CLKSW_GEN = $(if $(filter 1,$(K325T_CLKSW)),true,false)
+K325T_SETTING = cpu_hz=$(K325T_CPU_HZ) clksw=$(K325T_CLKSW) impl=$(K325T_IMPL) place=$(K325T_PLACE) threads=$(K325T_THREADS)
+vivado/qmtech-k325t-cm4-radxacm3.setting: FORCE
+	@echo "$(K325T_SETTING)" | cmp -s - $@ || echo "$(K325T_SETTING)" > $@
+vivado/qmtech-k325t-cm4-radxacm3_gen.tcl:	vivado/qmtech-k325t-cm4_gen.tcl $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	sed -e 's/^set project_name "qmtech-k325t-cm4"/set project_name "qmtech-k325t-cm4-radxacm3"/' -e 's,vhdl/qmtech-k325t-cm4\.xdc,vhdl/qmtech-k325t-cm4-radxacm3.xdc,g' $< > $@
-	echo 'set_property generic {bt656=true} [get_filesets sources_1]' >> $@
-vivado/qmtech-k325t-cm4-radxacm3_impl.tcl:	vivado/qmtech-k325t-cm4_impl.tcl
+	echo 'set_property generic {bt656=true cpu_hz=$(K325T_CPU_HZ) clk_switch=$(K325T_CLKSW_GEN)} [get_filesets sources_1]' >> $@
+vivado/qmtech-k325t-cm4-radxacm3_impl.tcl:	vivado/qmtech-k325t-cm4_impl.tcl Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	cp $< $@
+	if [ -n "$(K325T_THREADS)" ]; then \
+	  echo 'set_param general.maxThreads $(K325T_THREADS)' > vivado/qmtech-k325t-cm4-radxacm3_threads.tcl; \
+	  sed -i 's|^launch_runs synth_1|foreach r [get_runs] { foreach st {SYNTH_DESIGN OPT_DESIGN PLACE_DESIGN PHYS_OPT_DESIGN ROUTE_DESIGN POST_ROUTE_PHYS_OPT_DESIGN} { catch {set_property STEPS.$$st.TCL.PRE [file normalize vivado/qmtech-k325t-cm4-radxacm3_threads.tcl] $$r} } }\nlaunch_runs synth_1|' $@; \
+	fi
+	if [ "$(K325T_IMPL)" = extratiming ]; then \
+	  sed -i 's|^launch_runs impl_1|set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]\nset_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $(K325T_PLACE) [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]\nset_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]\nlaunch_runs impl_1|' $@; \
+	fi
 $(BINDIR)/qmtech-k325t-cm4-radxacm3.bit:	vivado/qmtech-k325t-cm4-radxacm3_impl.tcl
 
 # Generate Vivado .xpr from .tcl

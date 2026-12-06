@@ -7,8 +7,15 @@ use Std.TextIO.all;
 use work.debugtools.all;
 
 entity mouse_input is
+  generic (
+    -- cpuclock cycles before falling back from Amiga mouse mode (250000000 at 40.5 MHz, as before)
+    amiga_timeout : integer := 250000000;
+    -- K325T clock switch: the same while cpu_fast = '1' (CPU clock 54 MHz); 0 = amiga_timeout
+    amiga_timeout_fast : integer := 0
+    );
   port (
     clk : in std_logic;
+    cpu_fast : in std_logic := '0';
     phi_in_ntsc : in std_logic;
 
     amiga_mouse_enable_a : in std_logic;
@@ -84,6 +91,13 @@ architecture behavioural of mouse_input is
   signal ma_amiga_pots : std_logic := '0';
   signal mb_amiga_pots : std_logic := '0';
   signal ma_amiga_mode_timeout : integer := 0;
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant AMIGA_TIMEOUT_F : integer := or_same(amiga_timeout_fast, amiga_timeout);
+  signal amiga_timeout_now : integer := amiga_timeout;   -- of the clock selected now
   signal mb_amiga_mode_timeout : integer := 0;
   signal ma_amiga_rbutton_flags : std_logic_vector(1 downto 0) := "00";
   signal mb_amiga_rbutton_flags : std_logic_vector(1 downto 0) := "00";
@@ -124,6 +138,7 @@ architecture behavioural of mouse_input is
   signal last_amiga_mouse_enable_b : std_logic := '0';
   
 begin
+  amiga_timeout_now <= amiga_timeout when cpu_fast = '0' else AMIGA_TIMEOUT_F;
 
   process(clk) is
     variable joybits : std_logic_vector(3 downto 0);
@@ -188,10 +203,10 @@ begin
       -- Amiga mouse you have to leave the joystick motionless for 5 seconds in
       -- 1 in 16 cases before it will be properly recognised by the MEGA65.
       if ((fa_up and fa_down and fa_left and fa_right) = '0') and (ma_amiga_mode='1') then
-        ma_amiga_mode_timeout <= 250000000;
+        ma_amiga_mode_timeout <= amiga_timeout_now;
       end if;
       if ((fb_up and fb_down and fb_left and fb_right) = '0') and (mb_amiga_mode='1') then
-        mb_amiga_mode_timeout <= 250000000;
+        mb_amiga_mode_timeout <= amiga_timeout_now;
       end if;
       
       
@@ -218,7 +233,7 @@ begin
          and (potsa_at_edge='1') then
         ma_amiga_mode <= amiga_mouse_enable_a;
         ma_amiga_pots <= amiga_mouse_enable_a;
-        ma_amiga_mode_timeout <= 250000000;
+        ma_amiga_mode_timeout <= amiga_timeout_now;
         if ma_amiga_pots = '0' then
           -- Copy existing pot value in to avoid mouse jumping when swapping
           -- between 1351 and amiga mouse
@@ -232,7 +247,7 @@ begin
          and (potsb_at_edge='1') then
         mb_amiga_mode <= amiga_mouse_enable_b;
         mb_amiga_pots <= amiga_mouse_enable_b;
-        mb_amiga_mode_timeout <= 250000000;
+        mb_amiga_mode_timeout <= amiga_timeout_now;
         if mb_amiga_pots = '0' then
           -- Copy existing pot value in to avoid mouse jumping when swapping
           -- between 1351 and amiga mouse

@@ -79,11 +79,16 @@ use ieee.numeric_std.all;
 entity rk_bridge is
   generic (
     BIT_CLKS : integer := 80;
+    -- K325T clock switch: clocks per monitor UART bit while mon_fast = '1' (0 = BIT_CLKS)
+    BIT_CLKS_FAST : integer := 0;
     CORE_ID  : std_logic_vector(7 downto 0) := x"01"   -- STATUS byte 52: 1 = MEGA65, 2 = C64
   );
   port (
     clk        : in  std_logic;              -- fast bridge clock (162 MHz)
     cpuclk     : in  std_logic;              -- MEGA65 cpuclock (40.5 MHz)
+    -- K325T clock switch: the CPU clock is the fast one (cpuclk domain, synchronised here); the
+    -- monitor UART bit time follows it (the CPU side's divisor changes at the same time)
+    mon_fast   : in  std_logic := '0';
     -- SPI from the Rockchip (asynchronous)
     spi_sck    : in  std_logic;
     spi_cs_n   : in  std_logic;
@@ -262,12 +267,21 @@ architecture rtl of rk_bridge is
   signal ser_busy  : std_logic := '0';
   signal ser_sr    : std_logic_vector(9 downto 0) := (others => '1');
   signal ser_bits  : integer range 0 to 10 := 0;
-  signal ser_tmr   : integer range 0 to BIT_CLKS-1 := 0;
+  function bc_max(a, b : integer) return integer is
+  begin
+    if b > a then return b; end if;
+    return a;
+  end function;
+  constant BIT_CLKS_F : integer := bc_max(BIT_CLKS_FAST, 0) + BIT_CLKS * boolean'pos(BIT_CLKS_FAST = 0);
+  constant BIT_CLKS_MAX : integer := bc_max(BIT_CLKS, BIT_CLKS_F);
+  signal mon_fast_s : std_logic_vector(1 downto 0) := "00";   -- 2-FF synchroniser into clk
+  signal bit_clks_now : integer range 1 to BIT_CLKS_MAX := BIT_CLKS;
+  signal ser_tmr   : integer range 0 to BIT_CLKS_MAX-1 := 0;
   signal ser_wait  : integer range 0 to 3 := 0;
   signal mon_rx_f  : std_logic := '1';
   signal des_in    : std_logic_vector(2 downto 0) := (others => '1');
   signal des_busy  : std_logic := '0';
-  signal des_tmr   : integer range 0 to BIT_CLKS-1 := 0;
+  signal des_tmr   : integer range 0 to BIT_CLKS_MAX-1 := 0;
   signal des_bits  : integer range 0 to 9 := 0;
   signal des_sr    : std_logic_vector(7 downto 0) := (others => '0');
 
@@ -320,6 +334,15 @@ architecture rtl of rk_bridge is
     joyb_c1, joyb_c2, pots_c1, pots_c2, in_seen_c, sck_s, cs_s, mosi_s, act_c1, act_c2 : signal is "TRUE";
 
 begin
+
+  -- K325T clock switch: monitor UART bit time of the CPU clock selected now
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      mon_fast_s <= mon_fast_s(0) & mon_fast;
+      if mon_fast_s(1) = '1' then bit_clks_now <= BIT_CLKS_F; else bit_clks_now <= BIT_CLKS; end if;
+    end if;
+  end process;
 
   -------------------------------------------------------------------------
   -- cpuclk side: buffer ports and synchronised outputs
@@ -838,7 +861,7 @@ begin
         end if;
       else
         mon_rx_f <= ser_sr(0);
-        if ser_tmr /= BIT_CLKS-1 then
+        if ser_tmr < bit_clks_now-1 then
           ser_tmr <= ser_tmr + 1;
         else
           ser_tmr <= 0;
@@ -862,8 +885,8 @@ begin
           des_bits <= 0;
         end if;
       else
-        if (des_bits = 0 and des_tmr = BIT_CLKS/2 - 1) or
-           (des_bits /= 0 and des_tmr = BIT_CLKS-1) then
+        if (des_bits = 0 and des_tmr >= bit_clks_now/2 - 1) or
+           (des_bits /= 0 and des_tmr >= bit_clks_now-1) then
           des_tmr <= 0;
           if des_bits = 0 then
             if des_in(1) = '1' then       -- false start

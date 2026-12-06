@@ -155,3 +155,7 @@ set_false_path -from [get_ports {qspi_db[*]}]
 set trng_cells [get_cells -hier -regexp .*trng0.* -filter {NAME =~ .*/inv_chain_.* || NAME =~ .*/enable_sreg_.*}]
 set_property ALLOW_COMBINATORIAL_LOOPS true [get_nets -of_objects $trng_cells]
 set_disable_timing -to O [get_timing_arcs -of_objects $trng_cells]
+
+## multisid: reset_buffer (one register) resets ~2,400 SID registers spread over the device; at a
+## 54 MHz CPU clock its net alone took ~17.8 ns.  Let synthesis replicate the register (logic unchanged).
+set_property MAX_FANOUT 64 [get_cells -quiet -hier -filter {NAME =~ *multisid/reset_buffer_reg}]

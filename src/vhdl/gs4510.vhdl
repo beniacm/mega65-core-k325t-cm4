@@ -45,7 +45,12 @@ entity gs4510 is
     -- chip RAM the CPU sees after reset when chipram_size is larger (K325T: 384 KB, like a
     -- real MEGA65, until $FFD71F0 bit 0 unlocks the rest)
     chipram_compat_size : integer := 393216;
-    target : mega65_target_t := mega65r2);
+    target : mega65_target_t := mega65r2;
+    -- K325T: the CPU clock is 54 MHz (fast_clock), or is switched at run time between 40.5 MHz
+    -- (compatible, after reset) and 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1) by a glitch-free
+    -- clock multiplexer driven from cpu_fast_out (clk_switch).  Both false: as before.
+    fast_clock : boolean := false;
+    clk_switch : boolean := false);
   port (
     mathclock : in std_logic;
     Clock : in std_logic;
@@ -214,6 +219,10 @@ entity gs4510 is
     chipram_dataout32 : OUT unsigned(31 DOWNTO 0) := (others => '0');
 
     cpu_leds : out std_logic_vector(3 downto 0);
+    turbo_out : out std_logic := '0';     -- clk_switch: the turbo bit ($D7E2.0 / $FFD71F1.1), read-back
+    cpu_fast_out : out std_logic := '0';  -- clk_switch: the clock select (0 = 40.5, 1 = 54 MHz)
+    clksw_pending_out : out std_logic := '0';  -- clk_switch: a switch is requested (monitor TX pauses)
+    clksw_uart_idle : in std_logic := '1';     -- clk_switch: monitor UART RX and TX between frames
 
     ---------------------------------------------------------------------------
     -- Control CPU speed.  Use
@@ -358,6 +367,14 @@ architecture Behavioural of gs4510 is
   signal shadow_address_next : integer range 0 to 1048575 := 0;
 
   signal shadow_rdata : unsigned(7 downto 0)  := (others => '0');
+  -- K325T experiment C: mid / hi chip RAM ($60000-$FFFFF) behind registered port-A inputs: its
+  -- read data (shadow_mh_rdata) arrives one cycle later, so CPU / DMA reads there take one wait
+  -- state; the background (audio) DMA takes it one cycle later too.  Writes: no change.
+  constant MIDHI_REG : boolean := (target = qmtechk325t);
+  signal shadow_mh_rdata : unsigned(7 downto 0) := (others => '0');
+  signal bg_rdata : unsigned(7 downto 0);
+  signal pend_mh : std_logic := '0';
+  signal is_pending_dma_access_lower_latched_last2 : std_logic := '0';
   signal shadow_wdata : unsigned(7 downto 0)  := (others => '0');
   signal shadow_wdata_next : unsigned(7 downto 0)  := (others => '0');
   signal shadow_write_count : unsigned(7 downto 0)  := (others => '0');
@@ -925,7 +942,8 @@ architecture Behavioural of gs4510 is
     SlowRAM,                -- 0x08
     SlowRAMPreFetch,        -- 0x09
     CharROM,                -- 0x0a
-    Unmapped                -- 0x0b
+    Unmapped,               -- 0x0b
+    ShadowMH                -- 0x0c  K325T: mid / hi chip RAM, one wait state (MIDHI_REG)
     );
 
   signal read_source : memory_source;
@@ -1015,6 +1033,13 @@ architecture Behavioural of gs4510 is
   signal state : processor_state := ResetLow;
   -- K325T extension control ($FFD71F0, cleared by reset): bit 0 = full chip RAM
   signal xchip : std_logic := '0';
+  -- K325T CPU clock (see the generics fast_clock / clk_switch)
+  signal tick_ph : unsigned(1 downto 0) := "00";
+  signal tick405 : std_logic := '1';           -- 40.5 MHz time: every cycle at 40.5 MHz, 3 of 4 at 54
+  signal turbo : std_logic := '0';             -- requested: $D7E2 bit 0 / $FFD71F1 bit 1
+  signal cpu_fast : std_logic := '0';          -- clock select (BUFGMUX_CTRL S): changed only in ProcessorHold
+  signal clksw_hold : integer range 0 to 3 := 0;      -- ProcessorHold cycles seen (saturating)
+  signal clksw_settle : integer range 0 to 15 := 0;   -- cycles still held after a select change
   -- K325T raster DMA list: XCTL ($FFD71F0) bit 1 = enable, $FFD71F4-7 = list address.
   -- Started every frame at raster line 0; a job with DMA options $D0 lo / $D1 hi suspends
   -- the list (CPU runs on) until raster >= that line, then resumes at an instruction boundary.
@@ -1513,6 +1538,10 @@ architecture Behavioural of gs4510 is
   -- (this is to avoid ISE doing really weird things in synthesis, thinking
   -- that each bit of each register was a clock or something similarly odd.)
   signal reg_math_write : std_logic := '0';
+  -- K325T: $D710-$D7FF write pending for the next cycle (see d7xx_write)
+  signal d7_pend : std_logic := '0';
+  signal d7_addr : unsigned(27 downto 0) := (others => '0');
+  signal d7_val  : unsigned(7 downto 0) := (others => '0');
   signal reg_math_write_toggle : std_logic := '0';
   signal last_reg_math_write_toggle : std_logic := '0';
   signal reg_math_regnum : integer range 0 to 15 := 0;
@@ -1688,7 +1717,7 @@ begin
   end generate;
   -- QMTech K325T: chipram_k325t.vhdl, with the VIC-IV's 32-bit word read
   shadowram_k325t: if chipram_1mb = '1' generate
-  shadowram0 : entity work.shadowram port map (
+  shadowram0 : entity work.shadowram generic map (MIDHI_REG => MIDHI_REG) port map (
     clkA      => clock,
     addressa  => shadow_address_next,
     wea       => shadow_write_next,
@@ -1699,7 +1728,8 @@ begin
     clkB      => chipram_clk,
     addressb  => chipram_address,
     dob       => chipram_dataout,
-    dob32     => chipram_dataout32
+    dob32     => chipram_dataout32,
+    doa_mh    => shadow_mh_rdata
     );
   end generate;
 
@@ -2287,6 +2317,13 @@ begin
           wait_states_non_zero <= '0';
           proceed <= '1';
         else
+          wait_states_non_zero <= '1';
+          proceed <= '0';
+        end if;
+        if MIDHI_REG and (long_address(19) = '1' or long_address(18 downto 17) = "11") then
+          -- mid / hi: data from shadow_mh_rdata after one wait state
+          read_source <= ShadowMH;
+          wait_states <= x"01";
           wait_states_non_zero <= '1';
           proceed <= '0';
         end if;
@@ -3107,6 +3144,14 @@ begin
               value(6) := '0';
               value(7) := trng_enable;
               return value;
+            when x"E2" =>
+              -- @IO:GS $D7E2 CPU:TURBO K325T clock-switch build: %0101001T, T = turbo (CPU clock 54 MHz
+              -- instead of 40.5 MHz); reads $FF (reserved, as before) on every other build.  Inside the
+              -- $D710-$D7FF block that freezing saves and unfreezing writes back.
+              if clk_switch then
+                return "0101001" & turbo;
+              end if;
+              return x"ff";
             when x"ff" =>
               return eth_arrest_count;
             when others => return x"ff";
@@ -3224,6 +3269,8 @@ begin
         when Shadow =>
           report "reading from shadow RAM" severity note;
           return shadow_rdata;
+        when ShadowMH =>
+          return shadow_mh_rdata;
         when ColourRAM =>
           report "reading colour RAM fastio byte $" & to_hstring(fastio_colour_ram_rdata) severity note;
           return unsigned(fastio_colour_ram_rdata);
@@ -3251,6 +3298,237 @@ begin
           return x"A0";                     -- make unmmapped memory obvious
       end case;
     end read_data_complex;
+
+    -- $D710-$D7FF register writes (moved here unchanged from write_long_byte; on the K325T they
+    -- are applied one cycle late from d7_pend / d7_addr / d7_val)
+    procedure d7xx_write(wa : in unsigned(27 downto 0); value : in unsigned(7 downto 0)) is
+    begin
+        if wa(7 downto 0) = x"10" then
+          -- @IO:GS $D710.0   CPU:BADLEN Enable badline emulation
+          -- @IO:GS $D710.1   CPU:SLIEN Enable 6502-style slow (7 cycle) interrupts
+          -- @IO:GS $D710.2   MISC:VDCSEN Enable VDC inteface simulation
+          badline_enable <= value(0);
+          slow_interrupts <= value(1);
+          vdc_enabled <= value(2);
+          -- @IO:GS $D710.3 CPU:BRCOST 1=charge extra cycle(s) for branches taken
+          charge_for_branches_taken <= value(3);
+          -- @IO:GS $D710.4-5 CPU:BADEXTRA Cost of badlines minus 40. ie. 00=40 cycles, 11 = 43 cycles.
+          badline_extra_cycles <= value(5 downto 4);
+        elsif wa(7 downto 0) = x"11" then
+          audio_dma_enable <= value(7);
+          audio_dma_disable_writes <= value(5);
+          cpu_pcm_bypass_int <= value(4);
+          pwm_mode_select_int <= value(3);
+        elsif wa(7 downto 0) = x"12" then
+        -- @IO:GS $D712.1 DMA:CHANSWAP Audio DMA Channel swap
+          audio_dma_swap <= value(1);
+      elsif wa(7 downto 0) = x"13" then
+            -- @IO:GS $D713.0 DMA:IRQ!CH3ENA@CHXENA AudioDMA IRQ Channel X enabled
+            -- @IO:GS $D713.1 DMA:IRQ!CH2ENA @CHXENA
+            -- @IO:GS $D713.2 DMA:IRQ!CH1ENA @CHXENA
+            -- @IO:GS $D713.3 DMA:IRQ!CH0ENA @CHXENA
+            -- @IO:GS $D713.4 DMA:IRQ!CH3FLG@CHXFLG AudioDMA IRQ Channel X event triggered flag
+            -- @IO:GS $D713.5 DMA:IRQ!CH2FLG @CHXFLG
+            -- @IO:GS $D713.6 DMA:IRQ!CH1FLG @CHXFLG
+            -- @IO:GS $D713.7 DMA:IRQ!CH0FLG @CHXFLG
+            audio_dma_irqflg(0) <= value(7);
+            audio_dma_irqflg(1) <= value(6);
+            audio_dma_irqflg(2) <= value(5);
+            audio_dma_irqflg(3) <= value(4);
+            audio_dma_irqenb(0) <= value(3);
+            audio_dma_irqenb(1) <= value(2);
+            audio_dma_irqenb(2) <= value(1);
+            audio_dma_irqenb(3) <= value(0);
+
+--          audio_dma_irqltch := (others => '1');
+
+--          audio_dma_irqaddr <= (others => x"FFFFFF");
+
+      elsif wa(7 downto 0) = x"14" then
+        -- @IO:GS $D714 DMA:IRQ!CH0OFFS@CHXOFFS Audio DMA Channel X IRQ Address Offset (bits 15 - 8)
+--          audio_dma_irqltch(0) <= '0';
+            audio_dma_irqofs(0) <= value;
+--          audio_dma_irqltch(0) := '1';
+--          audio_dma_irqaddr(0) <=  x"FFFFFF";
+      elsif wa(7 downto 0) = x"15" then
+        -- @IO:GS $D715 DMA:IRQ!CH1OFFS @CHXOFFS
+--          audio_dma_irqltch(1) <= '0';
+            audio_dma_irqofs(1) <= value;
+--          audio_dma_irqltch(1) := '1';
+--          audio_dma_irqaddr(1) <=  x"FFFFFF";
+      elsif wa(7 downto 0) = x"16" then
+        -- @IO:GS $D716 DMA:IRQ!CH2OFFS @CHXOFFS
+--          audio_dma_irqltch(2) <= '0';
+            audio_dma_irqofs(2) <= value;
+--          audio_dma_irqltch(2) := '1';
+--          audio_dma_irqaddr(2) <=  x"FFFFFF";
+      elsif wa(7 downto 0) = x"17" then
+        -- @IO:GS $D717 DMA:IRQ!CH3OFFS @CHXOFFS
+--          audio_dma_irqltch(3) <= '0';
+            audio_dma_irqofs(3) <= value;
+--          audio_dma_irqltch(3) := '1';
+--          audio_dma_irqaddr(3) <= x"FFFFFF";
+
+
+        elsif wa(7 downto 0) = x"1C" then
+          audio_dma_pan_volume(0) <= value;
+        elsif wa(7 downto 0) = x"1D" then
+          audio_dma_pan_volume(1) <= value;
+        elsif wa(7 downto 0) = x"1E" then
+          audio_dma_pan_volume(2) <= value;
+        elsif wa(7 downto 0) = x"1F" then
+          audio_dma_pan_volume(3) <= value;
+        elsif (wa(7 downto 4) = x"2")
+          or (wa(7 downto 4) = x"3")
+          or (wa(7 downto 4) = x"4")
+          or (wa(7 downto 4) = x"5")
+        then
+          case wa(3 downto 0) is
+            -- We put this one first, so that writing linearly will correctly
+            -- initialise things when freezing and unfreezing
+            when x"0" => audio_dma_enables(to_integer(wa(7 downto 4)-2)) <= value(7);
+                        audio_dma_repeat(to_integer(wa(7 downto 4)-2)) <= value(6);
+                        audio_dma_signed(to_integer(wa(7 downto 4)-2)) <= value(5);
+                        audio_dma_sine_wave(to_integer(wa(7 downto 4)-2)) <= value(4);
+                        audio_dma_stop(to_integer(wa(7 downto 4)-2)) <= value(3);
+                        audio_dma_sample_width(to_integer(wa(7 downto 4)-2)) <= value(1 downto 0);
+                        report "Setting Audio DMA channel "
+                          & integer'image(to_integer(wa(7 downto 4)-2)) &
+                          " flags to $" & to_hstring(value);
+            when x"1" => audio_dma_base_addr(to_integer(wa(7 downto 4)-2))(7 downto 0)   <= value;
+            when x"2" => audio_dma_base_addr(to_integer(wa(7 downto 4)-2))(15 downto 8)  <= value;
+            when x"3" => audio_dma_base_addr(to_integer(wa(7 downto 4)-2))(23 downto 16) <= value;
+            when x"4" => audio_dma_time_base(to_integer(wa(7 downto 4)-2))(7 downto 0) <= value;
+            when x"5" => audio_dma_time_base(to_integer(wa(7 downto 4)-2))(15 downto 8) <= value;
+            when x"6" => audio_dma_time_base(to_integer(wa(7 downto 4)-2))(23 downto 16) <= value;
+                        report "Setting Audio DMA channel " & integer'image(to_integer(wa(7 downto 4)-2))
+                          & " <time_base to $" & to_hstring(value);
+            when x"7" => audio_dma_top_addr(to_integer(wa(7 downto 4)-2))(7 downto 0)    <= value;
+            when x"8" => audio_dma_top_addr(to_integer(wa(7 downto 4)-2))(15 downto 8)   <= value;
+                        report "Setting Audio DMA channel " & integer'image(to_integer(wa(7 downto 4)-2))
+                          & " <top_addr to $" & to_hstring(value);
+            when x"9" => audio_dma_volume(to_integer(wa(7 downto 4)-2))      <= value;
+            when x"a" => audio_dma_current_addr_set(to_integer(wa(7 downto 4)-2))(7 downto 0)   <= value;
+            when x"b" => audio_dma_current_addr_set(to_integer(wa(7 downto 4)-2))(15 downto 8)  <= value;
+            when x"c" => audio_dma_current_addr_set(to_integer(wa(7 downto 4)-2))(23 downto 16) <= value;
+                        audio_dma_current_addr_set_flag(to_integer(wa(7 downto 4)-2))
+                          <= not audio_dma_current_addr_set_flag(to_integer(wa(7 downto 4)-2));
+            when x"d" => audio_dma_timing_counter_set(to_integer(wa(7 downto 4)-2))(7 downto 0)   <= value;
+            when x"e" => audio_dma_timing_counter_set(to_integer(wa(7 downto 4)-2))(15 downto 8)  <= value;
+            when x"f" => audio_dma_timing_counter_set(to_integer(wa(7 downto 4)-2))(23 downto 16) <= value;
+                        audio_dma_timing_counter_set_flag(to_integer(wa(7 downto 4)-2))
+                          <= not audio_dma_timing_counter_set_flag(to_integer(wa(7 downto 4)-2));
+            when others => null;
+          end case;
+        -- @IO:GS $D770-3 32-bit multiplier input A
+        elsif wa(7 downto 0) = x"70" then
+          reg_mult_a(7 downto 0) <= value;
+          div_n(7 downto 0) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"71" then
+          reg_mult_a(15 downto 8) <= value;
+          div_n(15 downto 8) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"72" then
+          reg_mult_a(23 downto 16) <= value;
+          div_n(23 downto 16) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"73" then
+          reg_mult_a(31 downto 24) <= value;
+          div_n(31 downto 24) <= value;
+          div_start_over <= '1';
+        -- @IO:GS $D774-7 32-bit multiplier input B
+        elsif wa(7 downto 0) = x"74" then
+          reg_mult_b(7 downto 0) <= value;
+          div_d(7 downto 0) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"75" then
+          reg_mult_b(15 downto 8) <= value;
+          div_d(15 downto 8) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"76" then
+          reg_mult_b(23 downto 16) <= value;
+          div_d(23 downto 16) <= value;
+          div_start_over <= '1';
+        elsif wa(7 downto 0) = x"77" then
+          reg_mult_b(31 downto 24) <= value;
+          div_d(31 downto 24) <= value;
+          div_start_over <= '1';
+        elsif (wa(7 downto 6)&"00"=x"8")
+          or  (wa(7 downto 6)&"00"=x"8") then
+          -- Math unit register writing
+          reg_math_write_toggle <= not reg_math_write_toggle;
+          reg_math_regnum <= to_integer(wa(5 downto 2));
+          reg_math_regbyte <= to_integer(wa(1 downto 0));
+          reg_math_write_value <= value;
+        elsif wa(7 downto 4)=x"C" then
+          -- Math unit input select registers
+          reg_math_config(to_integer(wa(3 downto 0))).source_a <= to_integer(value(3 downto 0));
+          reg_math_config(to_integer(wa(3 downto 0))).source_b <= to_integer(value(7 downto 4));
+        elsif wa(7 downto 4)=x"D" then
+          -- Math unit input select registers
+          reg_math_config(to_integer(wa(3 downto 0))).latched <= value(7);
+          reg_math_config(to_integer(wa(3 downto 0))).do_add <= value(6);
+          reg_math_config(to_integer(wa(3 downto 0))).output_high <= value(5);
+          reg_math_config(to_integer(wa(3 downto 0))).output_low <= value(4);
+          reg_math_config(to_integer(wa(3 downto 0))).output <= to_integer(value(3 downto 0));
+        elsif wa(7 downto 0) = x"E0" then
+          -- @IO:GS $D7E0 - Math unit latch interval (only update output of math function units every this many cycles, if they have the latch output flag set)
+          reg_math_latch_interval <= value;
+        elsif wa(7 downto 0) = x"E1" then
+          -- @IO:GS $D7E1 - Math unit general settings (writing also clears math cycle counter)
+          -- @IO:GS $D7E1.0 MATH:WREN Enable setting of math registers (must normally be set)
+          -- @IO:GS $D7E1.1 MATH:CALCEN Enable committing of output values from math units back to math registers (clearing effectively pauses iterative formulae)
+          math_unit_flags <= value;
+          -- reg_math_cycle_counter <= to_unsigned(0,32); -- TODO: Should generate a reg_math_cycle_counter_reset signal
+        elsif wa(7 downto 0) = x"E2" then
+          if clk_switch then
+            turbo <= value(0);          -- K325T clock-switch build: turbo (also $FFD71F1 bit 1)
+          end if;
+        elsif wa(7 downto 0) = x"E8" then
+          reg_math_cycle_compare(7 downto 0) <= value;
+        elsif wa(7 downto 0) = x"E9" then
+          reg_math_cycle_compare(15 downto 8) <= value;
+        elsif wa(7 downto 0) = x"EA" then
+          reg_math_cycle_compare(23 downto 16) <= value;
+        elsif wa(7 downto 0) = x"EB" then
+          reg_math_cycle_compare(31 downto 24) <= value;
+        elsif wa(7 downto 0) = x"F0" then
+          reg_cycle_counter <= x"00";
+        elsif (wa = x"FFD27FB") or (wa = x"FFD37FB") then
+          -- @IO:GS $D7FB.1 CPU:CARTEN 1= enable cartridges
+          cartridge_enable <= value(1);
+        elsif (wa = x"FFD27F1") or (wa = x"FFD37F1") then
+          iec_bus_slow_enable <= value(1);
+        elsif (wa = x"FFD27FC") or (wa = x"FFD37FC") then
+        -- @IO:GS $D7FC DEBUG chip-select enables for various devices
+          -- chipselect_enables <= std_logic_vector(value);
+        elsif (wa = x"FFD27FD") or (wa = x"FFD37FD") then
+          -- @IO:GS $D7FD.7 CPU:NOEXROM Override for /EXROM : Must be 0 to enable /EXROM signal
+          -- @IO:GS $D7FD.6 CPU:NOGAME Override for /GAME : Must be 0 to enable /GAME signal
+          -- @IO:GS $D7FD.0 CPU:POWEREN Set to zero to power off computer on supported systems. WRITE ONLY.
+          force_exrom <= value(7);
+          force_game <= value(6);
+          power_down <= value(0);
+        elsif (wa = x"FFD27FE") or (wa = x"FFD37FE") then
+          -- @IO:GS $D7FE.0 CPU:PREFETCH Enable expansion RAM pre-fetch logic
+          -- @IO:GS $D7FE.2 CPU:SLOWCACHE Enable slow line caching for Attic RAM
+          -- @IO:GS $D7FE.3 CPU:SLOWCACHE!ADV Enable slow line cache advance for Attic RAM
+          -- @IO:GS $D7FE.4 CPU:SELSDRAM Selects SDRAM instead of HyperRAM for Attic RAM where available
+          -- @IO:GS $D7FE.5 CPU:SLOWSDRAM Selects slow (81MHz) SDRAM clock
+          slow_prefetch_enable <= value(0);
+          slow_cache_enable <= value(2);
+          slow_cache_advance_enable <= value(3);
+          sdram_t_or_hyperram_f_int <= value(4);
+          sdram_slow_clock_int <= value(5);
+          sdram_slow_clock <= value(5);
+
+          -- @IO:GS $D7FE.1 CPU:OCEANA Enable Ocean Type A cartridge emulation
+          ocean_cart_mode <= value(1);
+        elsif wa(7 downto 0) = x"FF" then
+          null;
+        end if;
+    end procedure d7xx_write;
 
     procedure write_long_byte(
       real_long_address       : in unsigned(27 downto 0);
@@ -3300,6 +3578,7 @@ begin
       if target = qmtechk325t and real_long_address(27 downto 4) = x"FFD71F" then
         case real_long_address(3 downto 0) is
           when x"0" => xchip <= value(0); rdma_enable <= value(1);
+          when x"1" => if clk_switch then turbo <= value(1); end if;   -- clock-switch build only
           when x"4" => rdma_list(7 downto 0) <= value;
           when x"5" => rdma_list(15 downto 8) <= value;
           when x"6" => rdma_list(23 downto 16) <= value;
@@ -3422,7 +3701,13 @@ begin
       elsif (long_address(27 downto 8) = x"FFD37") or
          (long_address(27 downto 8) = x"FFD27") or
          (long_address(27 downto 8) = x"FFD17") then
-        if long_address(7 downto 0) = x"00" then
+        if target = qmtechk325t and long_address(7 downto 4) /= x"0" then
+          -- K325T: $D710-$D7FF take effect one cycle later (d7xx_write from d7_pend, applied
+          -- at the end of the next cycle), so the wide register decode does not sit at the end of
+          -- the address path.  $D700-$D70F (DMA list address, triggers) stay immediate: the DMA
+          -- trigger reads the list address in the next cycle.
+          d7_pend <= '1'; d7_addr <= long_address; d7_val <= value;
+        elsif long_address(7 downto 0) = x"00" then
           -- Set low order bits of DMA list address
           reg_dmagic_addr(7 downto 0) <= value;
           -- @IO:C65 $D700 DMA:ADDRLSBTRIG DMAgic DMA list address LSB (bits 0 - 7), trigger DMA when written.
@@ -3461,226 +3746,8 @@ begin
         elsif long_address(7 downto 0) = x"07" then
           -- @IO:GS $D707 DMA:ETRIGINLINE Trigger Enhanced DMAgic job inline (i.e., beginning at PC value, and setting PC to end of job when done)
 
-        elsif long_address(7 downto 0) = x"10" then
-          -- @IO:GS $D710.0   CPU:BADLEN Enable badline emulation
-          -- @IO:GS $D710.1   CPU:SLIEN Enable 6502-style slow (7 cycle) interrupts
-          -- @IO:GS $D710.2   MISC:VDCSEN Enable VDC inteface simulation
-          badline_enable <= value(0);
-          slow_interrupts <= value(1);
-          vdc_enabled <= value(2);
-          -- @IO:GS $D710.3 CPU:BRCOST 1=charge extra cycle(s) for branches taken
-          charge_for_branches_taken <= value(3);
-          -- @IO:GS $D710.4-5 CPU:BADEXTRA Cost of badlines minus 40. ie. 00=40 cycles, 11 = 43 cycles.
-          badline_extra_cycles <= value(5 downto 4);
-        elsif long_address(7 downto 0) = x"11" then
-          audio_dma_enable <= value(7);
-          audio_dma_disable_writes <= value(5);
-          cpu_pcm_bypass_int <= value(4);
-          pwm_mode_select_int <= value(3);
-        elsif long_address(7 downto 0) = x"12" then
-        -- @IO:GS $D712.1 DMA:CHANSWAP Audio DMA Channel swap
-          audio_dma_swap <= value(1);
-      elsif long_address(7 downto 0) = x"13" then
-            -- @IO:GS $D713.0 DMA:IRQ!CH3ENA@CHXENA AudioDMA IRQ Channel X enabled
-            -- @IO:GS $D713.1 DMA:IRQ!CH2ENA @CHXENA
-            -- @IO:GS $D713.2 DMA:IRQ!CH1ENA @CHXENA
-            -- @IO:GS $D713.3 DMA:IRQ!CH0ENA @CHXENA
-            -- @IO:GS $D713.4 DMA:IRQ!CH3FLG@CHXFLG AudioDMA IRQ Channel X event triggered flag
-            -- @IO:GS $D713.5 DMA:IRQ!CH2FLG @CHXFLG
-            -- @IO:GS $D713.6 DMA:IRQ!CH1FLG @CHXFLG
-            -- @IO:GS $D713.7 DMA:IRQ!CH0FLG @CHXFLG
-            audio_dma_irqflg(0) <= value(7);
-            audio_dma_irqflg(1) <= value(6);
-            audio_dma_irqflg(2) <= value(5);
-            audio_dma_irqflg(3) <= value(4);
-            audio_dma_irqenb(0) <= value(3);
-            audio_dma_irqenb(1) <= value(2);
-            audio_dma_irqenb(2) <= value(1);
-            audio_dma_irqenb(3) <= value(0);
-
---          audio_dma_irqltch := (others => '1');
-
---          audio_dma_irqaddr <= (others => x"FFFFFF");
-
-      elsif long_address(7 downto 0) = x"14" then
-        -- @IO:GS $D714 DMA:IRQ!CH0OFFS@CHXOFFS Audio DMA Channel X IRQ Address Offset (bits 15 - 8)
---          audio_dma_irqltch(0) <= '0';
-            audio_dma_irqofs(0) <= value;
---          audio_dma_irqltch(0) := '1';
---          audio_dma_irqaddr(0) <=  x"FFFFFF";
-      elsif long_address(7 downto 0) = x"15" then
-        -- @IO:GS $D715 DMA:IRQ!CH1OFFS @CHXOFFS
---          audio_dma_irqltch(1) <= '0';
-            audio_dma_irqofs(1) <= value;
---          audio_dma_irqltch(1) := '1';
---          audio_dma_irqaddr(1) <=  x"FFFFFF";
-      elsif long_address(7 downto 0) = x"16" then
-        -- @IO:GS $D716 DMA:IRQ!CH2OFFS @CHXOFFS
---          audio_dma_irqltch(2) <= '0';
-            audio_dma_irqofs(2) <= value;
---          audio_dma_irqltch(2) := '1';
---          audio_dma_irqaddr(2) <=  x"FFFFFF";
-      elsif long_address(7 downto 0) = x"17" then
-        -- @IO:GS $D717 DMA:IRQ!CH3OFFS @CHXOFFS
---          audio_dma_irqltch(3) <= '0';
-            audio_dma_irqofs(3) <= value;
---          audio_dma_irqltch(3) := '1';
---          audio_dma_irqaddr(3) <= x"FFFFFF";
-
-
-        elsif long_address(7 downto 0) = x"1C" then
-          audio_dma_pan_volume(0) <= value;
-        elsif long_address(7 downto 0) = x"1D" then
-          audio_dma_pan_volume(1) <= value;
-        elsif long_address(7 downto 0) = x"1E" then
-          audio_dma_pan_volume(2) <= value;
-        elsif long_address(7 downto 0) = x"1F" then
-          audio_dma_pan_volume(3) <= value;
-        elsif (long_address(7 downto 4) = x"2")
-          or (long_address(7 downto 4) = x"3")
-          or (long_address(7 downto 4) = x"4")
-          or (long_address(7 downto 4) = x"5")
-        then
-          case long_address(3 downto 0) is
-            -- We put this one first, so that writing linearly will correctly
-            -- initialise things when freezing and unfreezing
-            when x"0" => audio_dma_enables(to_integer(long_address(7 downto 4)-2)) <= value(7);
-                        audio_dma_repeat(to_integer(long_address(7 downto 4)-2)) <= value(6);
-                        audio_dma_signed(to_integer(long_address(7 downto 4)-2)) <= value(5);
-                        audio_dma_sine_wave(to_integer(long_address(7 downto 4)-2)) <= value(4);
-                        audio_dma_stop(to_integer(long_address(7 downto 4)-2)) <= value(3);
-                        audio_dma_sample_width(to_integer(long_address(7 downto 4)-2)) <= value(1 downto 0);
-                        report "Setting Audio DMA channel "
-                          & integer'image(to_integer(long_address(7 downto 4)-2)) &
-                          " flags to $" & to_hstring(value);
-            when x"1" => audio_dma_base_addr(to_integer(long_address(7 downto 4)-2))(7 downto 0)   <= value;
-            when x"2" => audio_dma_base_addr(to_integer(long_address(7 downto 4)-2))(15 downto 8)  <= value;
-            when x"3" => audio_dma_base_addr(to_integer(long_address(7 downto 4)-2))(23 downto 16) <= value;
-            when x"4" => audio_dma_time_base(to_integer(long_address(7 downto 4)-2))(7 downto 0) <= value;
-            when x"5" => audio_dma_time_base(to_integer(long_address(7 downto 4)-2))(15 downto 8) <= value;
-            when x"6" => audio_dma_time_base(to_integer(long_address(7 downto 4)-2))(23 downto 16) <= value;
-                        report "Setting Audio DMA channel " & integer'image(to_integer(long_address(7 downto 4)-2))
-                          & " <time_base to $" & to_hstring(value);
-            when x"7" => audio_dma_top_addr(to_integer(long_address(7 downto 4)-2))(7 downto 0)    <= value;
-            when x"8" => audio_dma_top_addr(to_integer(long_address(7 downto 4)-2))(15 downto 8)   <= value;
-                        report "Setting Audio DMA channel " & integer'image(to_integer(long_address(7 downto 4)-2))
-                          & " <top_addr to $" & to_hstring(value);
-            when x"9" => audio_dma_volume(to_integer(long_address(7 downto 4)-2))      <= value;
-            when x"a" => audio_dma_current_addr_set(to_integer(long_address(7 downto 4)-2))(7 downto 0)   <= value;
-            when x"b" => audio_dma_current_addr_set(to_integer(long_address(7 downto 4)-2))(15 downto 8)  <= value;
-            when x"c" => audio_dma_current_addr_set(to_integer(long_address(7 downto 4)-2))(23 downto 16) <= value;
-                        audio_dma_current_addr_set_flag(to_integer(long_address(7 downto 4)-2))
-                          <= not audio_dma_current_addr_set_flag(to_integer(long_address(7 downto 4)-2));
-            when x"d" => audio_dma_timing_counter_set(to_integer(long_address(7 downto 4)-2))(7 downto 0)   <= value;
-            when x"e" => audio_dma_timing_counter_set(to_integer(long_address(7 downto 4)-2))(15 downto 8)  <= value;
-            when x"f" => audio_dma_timing_counter_set(to_integer(long_address(7 downto 4)-2))(23 downto 16) <= value;
-                        audio_dma_timing_counter_set_flag(to_integer(long_address(7 downto 4)-2))
-                          <= not audio_dma_timing_counter_set_flag(to_integer(long_address(7 downto 4)-2));
-            when others => null;
-          end case;
-        -- @IO:GS $D770-3 32-bit multiplier input A
-        elsif long_address(7 downto 0) = x"70" then
-          reg_mult_a(7 downto 0) <= value;
-          div_n(7 downto 0) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"71" then
-          reg_mult_a(15 downto 8) <= value;
-          div_n(15 downto 8) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"72" then
-          reg_mult_a(23 downto 16) <= value;
-          div_n(23 downto 16) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"73" then
-          reg_mult_a(31 downto 24) <= value;
-          div_n(31 downto 24) <= value;
-          div_start_over <= '1';
-        -- @IO:GS $D774-7 32-bit multiplier input B
-        elsif long_address(7 downto 0) = x"74" then
-          reg_mult_b(7 downto 0) <= value;
-          div_d(7 downto 0) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"75" then
-          reg_mult_b(15 downto 8) <= value;
-          div_d(15 downto 8) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"76" then
-          reg_mult_b(23 downto 16) <= value;
-          div_d(23 downto 16) <= value;
-          div_start_over <= '1';
-        elsif long_address(7 downto 0) = x"77" then
-          reg_mult_b(31 downto 24) <= value;
-          div_d(31 downto 24) <= value;
-          div_start_over <= '1';
-        elsif (long_address(7 downto 6)&"00"=x"8")
-          or  (long_address(7 downto 6)&"00"=x"8") then
-          -- Math unit register writing
-          reg_math_write_toggle <= not reg_math_write_toggle;
-          reg_math_regnum <= to_integer(long_address(5 downto 2));
-          reg_math_regbyte <= to_integer(long_address(1 downto 0));
-          reg_math_write_value <= value;
-        elsif long_address(7 downto 4)=x"C" then
-          -- Math unit input select registers
-          reg_math_config(to_integer(long_address(3 downto 0))).source_a <= to_integer(value(3 downto 0));
-          reg_math_config(to_integer(long_address(3 downto 0))).source_b <= to_integer(value(7 downto 4));
-        elsif long_address(7 downto 4)=x"D" then
-          -- Math unit input select registers
-          reg_math_config(to_integer(long_address(3 downto 0))).latched <= value(7);
-          reg_math_config(to_integer(long_address(3 downto 0))).do_add <= value(6);
-          reg_math_config(to_integer(long_address(3 downto 0))).output_high <= value(5);
-          reg_math_config(to_integer(long_address(3 downto 0))).output_low <= value(4);
-          reg_math_config(to_integer(long_address(3 downto 0))).output <= to_integer(value(3 downto 0));
-        elsif long_address(7 downto 0) = x"E0" then
-          -- @IO:GS $D7E0 - Math unit latch interval (only update output of math function units every this many cycles, if they have the latch output flag set)
-          reg_math_latch_interval <= value;
-        elsif long_address(7 downto 0) = x"E1" then
-          -- @IO:GS $D7E1 - Math unit general settings (writing also clears math cycle counter)
-          -- @IO:GS $D7E1.0 MATH:WREN Enable setting of math registers (must normally be set)
-          -- @IO:GS $D7E1.1 MATH:CALCEN Enable committing of output values from math units back to math registers (clearing effectively pauses iterative formulae)
-          math_unit_flags <= value;
-          -- reg_math_cycle_counter <= to_unsigned(0,32); -- TODO: Should generate a reg_math_cycle_counter_reset signal
-        elsif long_address(7 downto 0) = x"E8" then
-          reg_math_cycle_compare(7 downto 0) <= value;
-        elsif long_address(7 downto 0) = x"E9" then
-          reg_math_cycle_compare(15 downto 8) <= value;
-        elsif long_address(7 downto 0) = x"EA" then
-          reg_math_cycle_compare(23 downto 16) <= value;
-        elsif long_address(7 downto 0) = x"EB" then
-          reg_math_cycle_compare(31 downto 24) <= value;
-        elsif long_address(7 downto 0) = x"F0" then
-          reg_cycle_counter <= x"00";
-        elsif (long_address = x"FFD27FB") or (long_address = x"FFD37FB") then
-          -- @IO:GS $D7FB.1 CPU:CARTEN 1= enable cartridges
-          cartridge_enable <= value(1);
-        elsif (long_address = x"FFD27F1") or (long_address = x"FFD37F1") then
-          iec_bus_slow_enable <= value(1);
-        elsif (long_address = x"FFD27FC") or (long_address = x"FFD37FC") then
-        -- @IO:GS $D7FC DEBUG chip-select enables for various devices
-          -- chipselect_enables <= std_logic_vector(value);
-        elsif (long_address = x"FFD27FD") or (long_address = x"FFD37FD") then
-          -- @IO:GS $D7FD.7 CPU:NOEXROM Override for /EXROM : Must be 0 to enable /EXROM signal
-          -- @IO:GS $D7FD.6 CPU:NOGAME Override for /GAME : Must be 0 to enable /GAME signal
-          -- @IO:GS $D7FD.0 CPU:POWEREN Set to zero to power off computer on supported systems. WRITE ONLY.
-          force_exrom <= value(7);
-          force_game <= value(6);
-          power_down <= value(0);
-        elsif (long_address = x"FFD27FE") or (long_address = x"FFD37FE") then
-          -- @IO:GS $D7FE.0 CPU:PREFETCH Enable expansion RAM pre-fetch logic
-          -- @IO:GS $D7FE.2 CPU:SLOWCACHE Enable slow line caching for Attic RAM
-          -- @IO:GS $D7FE.3 CPU:SLOWCACHE!ADV Enable slow line cache advance for Attic RAM
-          -- @IO:GS $D7FE.4 CPU:SELSDRAM Selects SDRAM instead of HyperRAM for Attic RAM where available
-          -- @IO:GS $D7FE.5 CPU:SLOWSDRAM Selects slow (81MHz) SDRAM clock
-          slow_prefetch_enable <= value(0);
-          slow_cache_enable <= value(2);
-          slow_cache_advance_enable <= value(3);
-          sdram_t_or_hyperram_f_int <= value(4);
-          sdram_slow_clock_int <= value(5);
-          sdram_slow_clock <= value(5);
-
-          -- @IO:GS $D7FE.1 CPU:OCEANA Enable Ocean Type A cartridge emulation
-          ocean_cart_mode <= value(1);
-        elsif long_address(7 downto 0) = x"FF" then
-          null;
+        else
+          d7xx_write(long_address, value);
         end if;
       end if;
 
@@ -4227,11 +4294,14 @@ begin
         end if;
       end if;
 
-      if sid_sample_counter /= 918 then
-        sid_sample_counter <= sid_sample_counter + 1;
-      else
-        sid_sample_counter <= 0;
-        sid_sample_toggle <= not sid_sample_toggle;
+      -- 919 ticks of 40.5 MHz time (tick405: every cycle at 40.5 MHz, 3 of 4 at 54)
+      if tick405 = '1' then
+        if sid_sample_counter /= 918 then
+          sid_sample_counter <= sid_sample_counter + 1;
+        else
+          sid_sample_counter <= 0;
+          sid_sample_toggle <= not sid_sample_toggle;
+        end if;
       end if;
 
       -- DMA-based floppy reading and writing support
@@ -4393,6 +4463,7 @@ begin
       end if;
 
       div_start_over <= '0';
+      d7_pend <= '0';                   -- K325T: set again by write_long_byte when needed
 
       -- By default try to service pending background DMA requests.
       -- Only if the shadow RAM bus is idle, do we actually do the request,
@@ -4436,11 +4507,22 @@ begin
       last_pending_dma_target <= pending_dma_target;
       --      last_pending_dma_target2 <= last_pending_dma_target;
       is_pending_dma_access_lower_latched_last <= is_pending_dma_access_lower_latched;
-      if is_pending_dma_access_lower_latched_last='1'
-        and last_pending_dma_target = pending_dma_target
+      -- MIDHI_REG: a mid / hi sample byte is valid one cycle later (shadow_mh_rdata)
+      last_pending_dma_target2 <= last_pending_dma_target;
+      is_pending_dma_access_lower_latched_last2 <= is_pending_dma_access_lower_latched_last;
+      if MIDHI_REG and (pending_dma_address(19) = '1' or pending_dma_address(18 downto 17) = "11") then
+        pend_mh <= '1';
+      else
+        pend_mh <= '0';
+      end if;
+      if ((pend_mh = '0' and is_pending_dma_access_lower_latched_last='1'
+           and last_pending_dma_target = pending_dma_target)
+          or (pend_mh = '1' and is_pending_dma_access_lower_latched_last2='1'
+              and last_pending_dma_target = pending_dma_target
+              and last_pending_dma_target2 = pending_dma_target))
         -- and last_pending_dma_target2 = last_pending_dma_target
         and pending_dma_target /= 0 then
-        report "BACKGROUNDDMA: Read byte $" & to_hstring(shadow_rdata) & " for target " & integer'image(pending_dma_target)
+        report "BACKGROUNDDMA: Read byte $" & to_hstring(bg_rdata) & " for target " & integer'image(pending_dma_target)
           & " from address $" & to_hstring(pending_dma_address);
         pending_dma_target <= 0 ;
         report "BACKGROUNDDMA: Set target to 0";
@@ -4454,22 +4536,22 @@ begin
           when 0 => -- no pending job
             null;
           when 1 | 3 | 5 | 7  => -- Audio DMA LSB
-            audio_dma_current_value((pending_dma_target - 1)/2)(7 downto 0) <= signed(shadow_rdata);
+            audio_dma_current_value((pending_dma_target - 1)/2)(7 downto 0) <= signed(bg_rdata);
           when 2 | 4 | 6 | 8 => -- Audio DMA MSB
             if audio_dma_sample_width((pending_dma_target - 1)/2) = "00" then
               -- Lower nybl
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(shadow_rdata(2 downto 0));
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(bg_rdata(2 downto 0));
               audio_dma_current_value((pending_dma_target - 1)/2)(11 downto 0) <= (others => '0');
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(3) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(3) xor audio_dma_signed((pending_dma_target - 1)/2);
             elsif audio_dma_sample_width((pending_dma_target - 1)/2) = "01" then
               -- Upper nybl
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(shadow_rdata(6 downto 4));
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 12) <= signed(bg_rdata(6 downto 4));
               audio_dma_current_Value((pending_dma_target - 1)/2)(11 downto 0) <= (others => '0');
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
             else
               -- 8 or 16 bit sample
-              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 8) <= signed(shadow_rdata(6 downto 0));
-              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= shadow_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
+              audio_dma_current_value((pending_dma_target - 1)/2)(14 downto 8) <= signed(bg_rdata(6 downto 0));
+              audio_dma_current_value((pending_dma_target - 1)/2)(15) <= bg_rdata(7) xor audio_dma_signed((pending_dma_target - 1)/2);
             end if;
             audio_dma_sample_valid((pending_dma_target - 1)/2) <= '1';
             audio_dma_pending_msb((pending_dma_target - 1)/2) <= '0';
@@ -4683,7 +4765,10 @@ begin
 
           report "UPDATE timing_counter = " & integer'image(to_integer(audio_dma_timing_counter(i)(23 downto 0)))
             & ", time_base = " & integer'image(to_integer(audio_dma_time_base(i)));
-          audio_dma_timing_counter(i) <= to_unsigned(to_integer(audio_dma_timing_counter(i)(23 downto 0)) + to_integer(audio_dma_time_base(i)),25);
+          -- time base in units of 40.5 MHz time (tick405), as software computes it
+          if tick405 = '1' then
+            audio_dma_timing_counter(i) <= to_unsigned(to_integer(audio_dma_timing_counter(i)(23 downto 0)) + to_integer(audio_dma_time_base(i)),25);
+          end if;
           if audio_dma_timing_counter(i)(24) = '1' then
             report "Audio DMA channel " & integer'image(i) & " marking next sample due.";
             if audio_dma_sine_wave(i)='1' then
@@ -5394,6 +5479,15 @@ begin
         fast_fetch_state <= ProcessorHold;
       end if;
 
+      -- clk_switch: a turbo request that differs from the clock select stops the CPU at the next
+      -- instruction (or DMA job) end in ProcessorHold -- the monitor's stop at an instruction
+      -- boundary -- where the select changes (process clksw); ProcessorHold resumes through
+      -- InstructionFetch once the select equals the request and the settle time has passed.
+      if clk_switch and ((turbo /= cpu_fast and clksw_uart_idle = '1') or clksw_settle /= 0) then
+        normal_fetch_state <= ProcessorHold;
+        fast_fetch_state <= ProcessorHold;
+      end if;
+
       if mem_reading='1' then
         memory_read_value := read_data;
         report "MEMORY read value is $" & to_hstring(read_data);
@@ -5448,6 +5542,7 @@ begin
           & ", watchdog_reset=" & std_logic'image(watchdog_reset);
         reset_cpu_state;
         xchip <= '0';                           -- extensions off: a real MEGA65 again
+        turbo <= '0';                           -- 40.5 MHz again (select follows at the first hold)
         rdma_enable <= '0'; rdma_due <= '0'; rdma_active <= '0'; rdma_waiting <= '0';
       elsif phi_pause = '1' then
                                         -- Wait for time to catch up with CPU instructions when running at low
@@ -9242,6 +9337,11 @@ begin
         end if;
       end if; -- if not reseting
 
+      -- K325T: the $D710-$D7FF write of the previous cycle
+      if target = qmtechk325t and d7_pend = '1' then
+        d7xx_write(d7_addr, d7_val);
+      end if;
+
       if last_pixel_frame_toggle /= pixel_frame_toggle_drive then
         frame_counter <= frame_counter + 1;
         cycles_per_frame <= to_unsigned(0,32);
@@ -10549,12 +10649,58 @@ begin
 
   end process;
 
+  bg_rdata <= shadow_mh_rdata when pend_mh = '1' else shadow_rdata;
+  turbo_out <= turbo;
+  cpu_fast_out <= cpu_fast;
+  clksw_pending_out <= '1' when clk_switch and turbo /= cpu_fast else '0';
+
+  -- tick405: 40.5 MHz time for the real-time keepers (audio DMA time base, SID-DMA pacing): every
+  -- cycle while the CPU clock is 40.5 MHz, 3 of every 4 cycles at 54 MHz (54 x 3/4 = 40.5).
+  -- clksw (clk_switch): the clock select changes only when the CPU has been in ProcessorHold (no
+  -- instruction, DMA job or hypervisor trap in progress) for 2 cycles -- so the last instruction's
+  -- final fastio strobe is over and no wait state runs -- with no monitor memory access and no
+  -- slow-device request outstanding, and with the monitor UART's receiver and transmitter both
+  -- between frames (clksw_uart_idle; the monitor starts no new TX frame while a switch is pending).
+  -- The hold is only requested while the UART is idle, so the CPU is never stalled waiting for it:
+  -- if a frame starts first, the hold is released and the next instruction end tries again.
+  -- After the change the CPU stays in ProcessorHold for 15 more cycles of the multiplexer's output
+  -- clock: BUFGMUX_CTRL changes to the new clock within three cycles of the slower clock (UG472).
+  clksw: process (clock) is
+  begin
+    if rising_edge(clock) then
+      if fast_clock and ((not clk_switch) or cpu_fast = '1') then
+        tick_ph <= tick_ph + 1;
+        if tick_ph = "10" then tick405 <= '0'; else tick405 <= '1'; end if;
+      else
+        tick_ph <= "00"; tick405 <= '1';
+      end if;
+      if clk_switch then
+        if state = ProcessorHold then
+          if clksw_hold /= 3 then clksw_hold <= clksw_hold + 1; end if;
+        else
+          clksw_hold <= 0;
+        end if;
+        if clksw_settle /= 0 then
+          clksw_settle <= clksw_settle - 1;
+        elsif turbo /= cpu_fast and state = ProcessorHold and clksw_hold >= 2
+              and clksw_uart_idle = '1'
+              and monitor_mem_attention_request_drive = '0'
+              and slow_access_request_toggle_drive = slow_access_ready_toggle_buffer then
+          cpu_fast <= turbo;
+          clksw_settle <= 15;
+        end if;
+      end if;
+    end if;
+  end process;
+
   -- read_data input mux
-  process (read_source, shadow_rdata, slow_prefetch_data, read_data_copy)
+  process (read_source, shadow_rdata, shadow_mh_rdata, slow_prefetch_data, read_data_copy)
   begin
     if(read_source = Shadow) then
       report "read_data from shadow";
       read_data <= shadow_rdata;
+    elsif read_source = ShadowMH then
+      read_data <= shadow_mh_rdata;
     elsif read_source = SlowRAMPrefetch then
       report "read_data from SlowRAMPrefetch";
       read_data <= slow_prefetch_data;

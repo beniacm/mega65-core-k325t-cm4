@@ -37,10 +37,13 @@ use work.debugtools.all;
 ENTITY i2c_master IS
   generic (
     input_clk : INTEGER := 40_500_000; --input clock speed from user logic in Hz
-    bus_clk   : INTEGER := 400_000   --speed the i2c bus (scl) will run at in Hz
+    bus_clk   : INTEGER := 400_000;  --speed the i2c bus (scl) will run at in Hz
+    -- K325T clock switch: the input clock while fast = '1' (0 = input_clk)
+    input_clk_fast : INTEGER := 0
     );
   PORT(
     clk       : IN     STD_LOGIC;                    --system clock
+    fast      : IN     STD_LOGIC := '0';             --K325T clock switch: clk is input_clk_fast now
     reset_n   : IN     STD_LOGIC;                    --active low reset
     ena       : IN     STD_LOGIC;                    --latch in command
     addr      : IN     STD_LOGIC_VECTOR(6 DOWNTO 0); --address of target slave
@@ -67,12 +70,25 @@ ENTITY i2c_master IS
 END i2c_master;
 
 ARCHITECTURE logic OF i2c_master IS
-  CONSTANT divider  :  INTEGER := (input_clk/bus_clk)/4; --number of clocks in 1/4 cycle of scl
-  constant divider_minus_1 : integer := divider - 1;
-  constant divider2_minus_1 : integer := divider*2-1;
-  constant divider2 : integer := divider*2;
-  constant divider3_minus_1 : integer := divider*3-1;
-  constant divider3 : integer := divider*3;
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  function imax(a, b : integer) return integer is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+  CONSTANT divider_s : INTEGER := (input_clk/bus_clk)/4; --number of clocks in 1/4 cycle of scl
+  CONSTANT divider_f : INTEGER := (or_same(input_clk_fast, input_clk)/bus_clk)/4;  -- while fast = '1'
+  -- of the clock selected now
+  signal divider : integer range 0 to imax(divider_s, divider_f) := divider_s;
+  signal divider_minus_1 : integer range -1 to imax(divider_s, divider_f) := divider_s - 1;
+  signal divider2_minus_1 : integer range -1 to imax(divider_s, divider_f)*2 := divider_s*2-1;
+  signal divider2 : integer range 0 to imax(divider_s, divider_f)*2 := divider_s*2;
+  signal divider3_minus_1 : integer range -1 to imax(divider_s, divider_f)*3 := divider_s*3-1;
+  signal divider3 : integer range 0 to imax(divider_s, divider_f)*3 := divider_s*3;
   
   TYPE machine IS(ready, start, command, slv_ack1, wr, rd, slv_ack2, mstr_ack, stop); --needed states
   SIGNAL state         : machine;                        --state machine
@@ -96,18 +112,27 @@ ARCHITECTURE logic OF i2c_master IS
   signal scl_char : unsigned(7 downto 0) := x"00";
   
 BEGIN
+
+  divider_minus_1 <= divider - 1;
+  divider2_minus_1 <= divider*2-1;
+  divider2 <= divider*2;
+  divider3_minus_1 <= divider*3-1;
+  divider3 <= divider*3;
   
   --generate the timing for the bus clock (scl_clk) and the data clock (data_clk)
   PROCESS(clk, reset_n)
-    VARIABLE count  :  INTEGER RANGE 0 TO divider*4;  --timing for clock generation
+    VARIABLE count  :  INTEGER RANGE 0 TO imax(divider_s, divider_f)*4;  --timing for clock generation
   BEGIN
     IF(reset_n = '0') THEN                --reset asserted
       stretch <= '0';
       count := 0;
     ELSIF(clk'EVENT AND clk = '1') THEN
       data_clk_prev <= data_clk;          --store previous value of data clock
-      IF(count = divider*4-1) THEN        --end of timing cycle
+      IF(count >= divider*4-1) THEN       --end of timing cycle
         count := 0;                       --reset timer
+        -- K325T clock switch: the divider of the selected clock is taken only here, at the start of an
+        -- SCL cycle, so a cycle in progress keeps its quarter boundaries (no shortened SCL phase / glitch)
+        IF(fast = '1') THEN divider <= divider_f; ELSE divider <= divider_s; END IF;
       ELSIF(stretch = '0') THEN           --clock stretching from slave not detected
         count := count + 1;               --continue clock generation timing
       END IF;

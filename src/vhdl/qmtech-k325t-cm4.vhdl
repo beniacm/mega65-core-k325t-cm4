@@ -43,7 +43,15 @@ entity container is
   generic (
     -- true: the module's picture comes as BT.656 on bt_d(7..0) (Radxa CM3; set by the
     -- qmtech-k325t-cm4-radxacm3 project together with its pin file), else BT1120 (Luckfox Core3566)
-    bt656 : boolean := false
+    bt656 : boolean := false;
+    -- CPU clock (cpuclock) in Hz: 40500000 (810/20, the MEGA65's) or 54000000 (810/15, 2:3 against the
+    -- 81 MHz pixel clock).  Makefile: K325T_CPU_HZ.  Everything that counts real time in cpuclock
+    -- cycles is derived from it (machine cpu_frequency, monitor UART + rk_bridge, keyboard, ...).
+    cpu_hz : integer := 40500000;
+    -- Clock switch (Makefile K325T_CLKSW=1, needs cpu_hz = 54000000): the CPU domain runs on a real
+    -- 40.5 MHz clock after reset (compatible) or on 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1),
+    -- selected by a BUFGMUX_CTRL; everything that counts real time follows the selected clock.
+    clk_switch : boolean := false
   );
   port (
     clk_in       : in std_logic;      -- 50 MHz, F22
@@ -121,7 +129,7 @@ architecture Behavioral of container is
   signal pixelclock           : std_logic;
   signal clock27              : std_logic;
   signal clock270             : std_logic;
-  signal clock162             : std_logic;  -- rk_bridge fast clock (4 x cpuclock)
+  signal clock162             : std_logic;  -- rk_bridge fast clock (162 MHz)
   signal sector_buffer_mapped : std_logic;
   signal fpga_temperature     : std_logic_vector(11 downto 0) := (others => '0');
 
@@ -160,7 +168,35 @@ architecture Behavioral of container is
   signal fb_up, fb_down, fb_left, fb_right, fb_fire : std_logic := '1';
 
   -- Audio (PCM).
-  constant clock_frequency      : integer := 40500000;
+  -- CPU clock after reset (CPU_HZ_LO) and the turbo clock (cpu_hz); equal without the clock switch
+  function lo_hz(sw : boolean; hz : integer) return integer is
+  begin
+    if sw then return 40500000; end if;
+    return hz;
+  end function;
+  constant CPU_HZ_LO            : integer := lo_hz(clk_switch, cpu_hz);
+  function fast_hz_of(sw : boolean; hz : integer) return integer is
+  begin
+    if sw then return hz; end if;
+    return 0;
+  end function;
+  function cpu_div_alt_of(sw : boolean) return real is
+  begin
+    if sw then return 15.0; end if;
+    return 2.5;
+  end function;
+  constant clock_frequency      : integer := CPU_HZ_LO;
+  -- HDMI audio sample timing in units that are the same real time at both clock rates: a cycle adds
+  -- AUD_W_LO (40.5 MHz) or AUD_W_HI (54 MHz); 4 / 4 without the clock switch (as before), 16 / 12
+  function aud_w(sw : boolean; w : integer) return integer is
+  begin
+    if sw then return w; end if;
+    return 4;
+  end function;
+  constant AUD_W_LO             : integer := aud_w(clk_switch, 16);
+  constant AUD_W_HI             : integer := aud_w(clk_switch, 12);
+  signal cpu_fast               : std_logic := '0';   -- clock select (machine): 1 = cpu_hz, 0 = CPU_HZ_LO
+  signal clock_lo_u, clock_hi_u : std_logic;          -- MMCM outputs: CPU clock after reset / turbo
   constant target_sample_rate   : integer := 48000;
   signal audio_left             : std_logic_vector(19 downto 0);
   signal audio_right            : std_logic_vector(19 downto 0);
@@ -170,7 +206,7 @@ architecture Behavioral of container is
   signal h_audio_right          : std_logic_vector(19 downto 0);
   signal audio_counter          : integer                       := 0;
   signal sample_ready_toggle    : std_logic                     := '0';
-  signal audio_counter_interval : unsigned(25 downto 0)         := to_unsigned(4 * clock_frequency/target_sample_rate, 26);
+  signal audio_counter_interval : unsigned(25 downto 0)         := to_unsigned(AUD_W_LO * clock_frequency/target_sample_rate, 26);
   signal acr_counter            : integer range 0 to 12288      := 0;
   signal pcm_clk                : std_logic                     := '0';
   signal pcm_rst                : std_logic                     := '1';
@@ -311,6 +347,11 @@ architecture Behavioral of container is
   signal slow_access_address        : unsigned(27 downto 0);
   signal slow_access_wdata          : unsigned(7 downto 0);
   signal slow_access_rdata          : unsigned(7 downto 0);
+  -- the CPU's slow-device request, taken into the pixel clock (slow_devices' clock) in one step
+  signal slow_req_toggle_px  : std_logic := '0';
+  signal slow_write_px       : std_logic := '0';
+  signal slow_address_px     : unsigned(27 downto 0) := (others => '0');
+  signal slow_wdata_px       : unsigned(7 downto 0) := (others => '0');
 
   -- Expansion / cartridge port (not present).
   signal cart_ba   : std_logic             := 'Z';
@@ -323,9 +364,10 @@ architecture Behavioral of container is
 
   -- Verilog module (src/verilog/controller_ds2.v).
   component controller_ds2 is
-    generic (FREQ : integer := 21600000);
+    generic (FREQ : integer := 21600000; FREQ_FAST : integer := 21600000);
     port (
       clk          : in  std_logic;
+      fast         : in  std_logic := '0';
       snes_buttons : out std_logic_vector(11 downto 0);
       ds_clk       : out std_logic;
       ds_miso      : in  std_logic;
@@ -355,17 +397,38 @@ begin
     );
 
   -- Clocks: 27 / 40.5 / 81 / 270 MHz from the 50 MHz oscillator.
+  assert cpu_hz = 40500000 or cpu_hz = 54000000
+    report "qmtech-k325t-cm4: cpu_hz must be 40500000 or 54000000" severity failure;
+  assert (not clk_switch) or cpu_hz = 54000000
+    report "qmtech-k325t-cm4: clk_switch needs cpu_hz = 54000000" severity failure;
+
+  -- clock324 (unused otherwise) becomes the 54 MHz turbo clock when clk_switch
   clocks : entity work.clocking50mhz
+    generic map(cpu_div => 810000000 / CPU_HZ_LO, cpu_div_alt => cpu_div_alt_of(clk_switch))
     port map(
       clk_in   => clk_in,
       clock27  => clock27,
-      clock41  => cpuclock,
+      clock41  => clock_lo_u,
+      clock324 => clock_hi_u,
       clock81p => pixelclock,
       clock162 => clock162,
       clock270 => clock270,
       clock200 => clock200_u,
       clock50  => clock50_u
     );
+
+  -- CPU clock.  Without the clock switch: the MMCM output (Vivado inserts its BUFG).  With it: a
+  -- BUFGMUX_CTRL, I0 = 40.5 MHz (selected at configuration, S = 0), I1 = 54 MHz.  UG472: S may
+  -- change at any time without a glitch; the output follows the new clock within three cycles of
+  -- the slower clock, after a falling edge of the old and then of the new clock, so every edge of
+  -- cpuclock is an edge of one of the two inputs.  S comes from gs4510 (register), which changes it
+  -- only with the CPU stopped at an instruction boundary (see gs4510 process clksw).
+  cpuclk_single : if not clk_switch generate
+    cpuclock <= clock_lo_u;
+  end generate;
+  cpuclk_mux : if clk_switch generate
+    cpuclk_bufgmux : BUFGMUX_CTRL port map (I0 => clock_lo_u, I1 => clock_hi_u, S => cpu_fast, O => cpuclock);
+  end generate;
 
   -- Explicit global buffers: clock200 feeds the MIG's IDELAYCTRL (must be a BUFG,
   -- DRC PLIDC-9) and the Ethernet MAC; clock50 is the MAC/eth_vphy RMII clock.
@@ -436,10 +499,12 @@ begin
     );
 
   fpgatemp0 : entity work.fpgatemp
-    generic map(DELAY_CYCLES => 480)
+    generic map(DELAY_CYCLES => CPU_HZ_LO / 84375,   -- 480 at 40.5 MHz (~12 us)
+                DELAY_CYCLES_FAST => cpu_hz / 84375)
     port map(
       rst  => '0',
       clk  => cpuclock,
+      fast => cpu_fast,
       temp => fpga_temperature);
 
   AUDIO_TONE : entity work.audio_out_test_tone
@@ -535,9 +600,10 @@ begin
 
   -- DualShock2 pads (Katsumi Degawa / nand2mario IP), polled at ~61 Hz.
   ds_pad1 : controller_ds2
-    generic map(FREQ => clock_frequency)
+    generic map(FREQ => clock_frequency, FREQ_FAST => cpu_hz)
     port map(
       clk          => cpuclock,
+      fast         => cpu_fast,
       snes_buttons => pad1,
       ds_clk       => ds1_clk,
       ds_miso      => ds1_miso,
@@ -546,9 +612,10 @@ begin
     );
 
   ds_pad2 : controller_ds2
-    generic map(FREQ => clock_frequency)
+    generic map(FREQ => clock_frequency, FREQ_FAST => cpu_hz)
     port map(
       clk          => cpuclock,
+      fast         => cpu_fast,
       snes_buttons => pad2,
       ds_clk       => ds2_clk,
       ds_miso      => ds2_miso,
@@ -569,9 +636,12 @@ begin
     );
 
   rkbridge0 : entity work.rk_bridge
-    generic map(BIT_CLKS => 80)          -- 162 MHz / 2.025 Mbaud
+    -- 162 MHz clocks per monitor UART bit = the monitor's own rate cpu_hz / (cpu_hz / 2 MHz):
+    -- 80 (2.025 Mbaud) at 40.5 MHz, 81 (2.000 Mbaud) at 54 MHz
+    generic map(BIT_CLKS => 162000000 / (CPU_HZ_LO / (CPU_HZ_LO / 2000000)),
+                BIT_CLKS_FAST => 162000000 / (cpu_hz / (cpu_hz / 2000000)))
     port map(
-      clk => clock162, cpuclk => cpuclock,
+      clk => clock162, cpuclk => cpuclock, mon_fast => cpu_fast,
       spi_sck => rk_sck, spi_cs_n => rk_cs_n, spi_mosi => rk_mosi, spi_miso => rk_miso,
       sd_rd_req => emu_rd_req, sd_wr_req => emu_wr_req, sd_lba => emu_lba, sd_seq => emu_seq,
       sd_inited => emu_inited, sd_cmd_cnt => emu_ccnt, sd_last_cmd => emu_lcmd,
@@ -616,21 +686,40 @@ begin
   widget_restore_n  <= not rk_ctrl(1);
   widget_capslock_n <= not rk_ctrl(2);
 
+  -- CPU -> slow_devices request (toggle + payload, held stable by the CPU until slow_devices
+  -- answers with ready toggle = request toggle) taken into the pixel clock together in one
+  -- register: slow_devices sees each request one pixel clock (12.3 ns) later, the toggle and
+  -- its payload stay aligned, and no request can be lost or repeated (a toggle, not a pulse).
+  -- No CPU -> pixel path through slow_devices' decode has to fit between close clock edges.
+  process (pixelclock) is
+  begin
+    if rising_edge(pixelclock) then
+      slow_req_toggle_px <= slow_access_request_toggle;
+      slow_write_px      <= slow_access_write;
+      slow_address_px    <= slow_access_address;
+      slow_wdata_px      <= slow_access_wdata;
+    end if;
+  end process;
+
   slow_devices0 : entity work.slow_devices
     generic map(
-      target => qmtechk325t
+      target => qmtechk325t,
+      -- OPL2 FM sample clock: 40.5 MHz / 814 = 49,754 Hz; 54 MHz / 1085 = 49,770 Hz
+      opl2_div      => 814 * (CPU_HZ_LO / 1000) / 40500,
+      opl2_div_fast => 814 * (cpu_hz / 1000) / 40500
     )
     port map(
       cpuclock             => cpuclock,
+      cpu_fast             => cpu_fast,
       pixelclock           => pixelclock,
       reset                => reset_out,
       sector_buffer_mapped => sector_buffer_mapped,
 
-      slow_access_request_toggle => slow_access_request_toggle,
+      slow_access_request_toggle => slow_req_toggle_px,
       slow_access_ready_toggle   => slow_access_ready_toggle,
-      slow_access_write          => slow_access_write,
-      slow_access_address        => slow_access_address,
-      slow_access_wdata          => slow_access_wdata,
+      slow_access_write          => slow_write_px,
+      slow_access_address        => slow_address_px,
+      slow_access_wdata          => slow_wdata_px,
       slow_access_rdata          => slow_access_rdata,
 
       expansionram_read              => expansionram_read,
@@ -661,7 +750,8 @@ begin
 
   machine0 : entity work.machine
     generic map(
-      cpu_frequency   => 40500000,
+      cpu_frequency   => CPU_HZ_LO,
+      cpu_frequency_fast => fast_hz_of(clk_switch, cpu_hz),
       target          => qmtechk325t,
       hyper_installed => false,
       chipram_size    => 1048576,      -- 1 MB (chipram_k325t.vhdl); 384 KB until $FFD71F0.0 = 1
@@ -741,6 +831,7 @@ begin
       fb_poty       => '0',
       bridge_pots   => rk_pots,                    -- 1351 mouse / paddles via the Rockchip
       kbd_valid     => rk_input_valid,             -- HYPPO waits for the Rockchip's key state
+      cpu_fast      => cpu_fast,                   -- clock switch: BUFGMUX_CTRL select
 
       -- SD bus 0: the Rockchip's card image (sd_emu); bus 1: the J12 Pmod card.
       cs_bo  => sd_cs_int,
@@ -850,7 +941,11 @@ begin
       heartbeat <= heartbeat + 1;
 
       if audio_counter < to_integer(audio_counter_interval) then
-        audio_counter <= audio_counter + 4;
+        if cpu_fast = '1' then
+          audio_counter <= audio_counter + AUD_W_HI;
+        else
+          audio_counter <= audio_counter + AUD_W_LO;
+        end if;
       else
         audio_counter       <= audio_counter - to_integer(audio_counter_interval);
         sample_ready_toggle <= not sample_ready_toggle;

@@ -27,9 +27,12 @@ use work.debugtools.all;
 use work.cputypes.all;
 
 entity audio_complex is
-  generic ( clock_frequency : integer );
+  generic ( clock_frequency : integer;
+            -- K325T clock switch: the clock rate while cpu_fast = '1' (0 = clock_frequency)
+            clock_frequency_fast : integer := 0 );
   port (    
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';
 
     -- Interface for accessing mix table via CPU
     audio_mix_reg : in unsigned(7 downto 0) := x"FF";
@@ -226,10 +229,12 @@ begin
     generic map (
       -- Modems and some other peripherals only use 8KHz
       clock_frequency => clock_frequency,
+      clock_frequency_fast => clock_frequency_fast,
       sample_rate => 8000
       )
     port map (
       cpuclock => cpuclock,
+      cpu_fast => cpu_fast,
       pcm_clk => pcm_modem_clk_gen,
       pcm_sync => pcm_modem_sync_gen);
 

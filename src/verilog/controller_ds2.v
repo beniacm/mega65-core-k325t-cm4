@@ -1,7 +1,8 @@
 
 // convert dualshock to snes controller
-module controller_ds2 #(parameter FREQ=21_600_000) (
+module controller_ds2 #(parameter FREQ=21_600_000, parameter FREQ_FAST=FREQ) (
     input clk,
+    input fast,      // K325T clock switch: clk runs at FREQ_FAST now
 
     output [11:0] snes_buttons,     // (R L X A RT LT DN UP START SELECT Y B)
 
@@ -25,8 +26,8 @@ assign snes_buttons = {~rx1[3] | ~rx1[1], ~rx1[2] | ~rx1[0],   // RB LB
                         ~rx1[7], ~rx1[6]};                      // Y B 
 
 // Dualshock controller
-dualshock_controller #(.FREQ(FREQ)) ds (
-    .clk(clk), .I_RSTn(1'b1),
+dualshock_controller #(.FREQ(FREQ), .FREQ_FAST(FREQ_FAST)) ds (
+    .clk(clk), .fast(fast), .I_RSTn(1'b1),
     .O_psCLK(ds_clk), .O_psSEL(ds_cs), .O_psTXD(ds_mosi),
     .I_psRXD(ds_miso),
     .O_RXD_1(rx0), .O_RXD_2(rx1), .O_RXD_3(),

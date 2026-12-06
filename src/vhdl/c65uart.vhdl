@@ -9,10 +9,14 @@ use work.cputypes.all;
 use work.version.all;
 
 entity c65uart is
-  generic ( target : mega65_target_t );
+  generic ( target : mega65_target_t;
+            cpu_frequency : integer := 40500000;     -- K325T: 40.5 or 54 MHz
+            -- K325T clock switch: the CPU clock rate while cpu_fast = '1' (0 = cpu_frequency)
+            cpu_frequency_fast : integer := 0 );
   port (
     pixelclock : in std_logic;
     cpuclock : in std_logic;
+    cpu_fast : in std_logic := '0';
     reset : in std_logic;
     irq : out std_logic := 'Z';
     c65uart_cs : in std_logic;
@@ -261,6 +265,12 @@ architecture behavioural of c65uart is
 
   signal last_osk_toggle_key : std_logic := '1';
   signal osk_toggle_counter : integer range 0 to 20000000 := 0;
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant CPU_F : integer := or_same(cpu_frequency_fast, cpu_frequency);
   signal last_joyswap_key : std_logic := '1';
   signal joyswap_countdown : integer range 0 to 1023 := 0;
 
@@ -418,7 +428,11 @@ begin  -- behavioural
       end if;
       if osk_toggle_key='0' and last_osk_toggle_key='1' and osk_toggle_counter = 0 then
         -- Only allow one event per 1/4 second
-        osk_toggle_counter <= 10000000;
+        if cpu_fast = '0' then
+          osk_toggle_counter <= integer(10000000.0 * real(cpu_frequency) / 40500000.0);
+        else
+          osk_toggle_counter <= integer(10000000.0 * real(CPU_F) / 40500000.0);
+        end if;
         -- Toggle between off, bottom and top position for visual keyboard
         if portk_internal(7) = '0' then
           portk_internal(7) <= '1';

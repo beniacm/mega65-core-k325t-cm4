@@ -126,12 +126,19 @@ package SdCardPckg is
       -- true: CS high during the power-up clocks and for >= 8 clocks after each command
       -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
       -- stays low and the next command follows 2 clocks after a response
-      DESELECT_CS_G   : boolean    := false
+      DESELECT_CS_G   : boolean    := false;
+      -- SPI clock used while sclk_alt_i = '1' (0.0: none, SPI_FREQ_G always)
+      SPI_FREQ_ALT_G  : real       := 0.0;
+      -- K325T clock switch: FREQ_G and SPI_FREQ_ALT_G while fast_i = '1' (0.0: the same as without)
+      FREQ_FAST_G         : real   := 0.0;
+      SPI_FREQ_ALT_FAST_G : real   := 0.0
       );
     port (
       -- Host-side interface signals.
       -- PGS 20180124: Make SD/SDHC run-time selectable
       sdhc_i     : in  std_logic;
+      sclk_alt_i : in  std_logic := '0';  -- '1': run at SPI_FREQ_ALT_G (taken up whenever idle)
+      fast_i     : in  std_logic := '0';  -- K325T clock switch: the master clock is FREQ_FAST_G now
       clk_i      : in  std_logic;       -- Master clock.
       reset_i    : in  std_logic                     := '0';  -- active-high, synchronous  reset.
       rd_i       : in  std_logic                     := '0';  -- active-high read block request.
@@ -178,12 +185,20 @@ entity SdCardCtrl is
     -- true: CS high during the power-up clocks and for >= 8 clocks after each command
     -- (SD spec SPI mode, N_RC / N_EC >= 8 clocks); false (default, upstream behaviour): CS
     -- stays low and the next command follows 2 clocks after a response
-    DESELECT_CS_G   : boolean    := false
+    DESELECT_CS_G   : boolean    := false;
+    -- SPI clock used while sclk_alt_i = '1' (0.0: none, SPI_FREQ_G always)
+    SPI_FREQ_ALT_G  : real       := 0.0;
+    -- K325T clock switch: FREQ_G and SPI_FREQ_ALT_G while fast_i = '1' (0.0: the same as without);
+    -- the SCLK divider follows fast_i from the next SCLK phase on
+    FREQ_FAST_G         : real   := 0.0;
+    SPI_FREQ_ALT_FAST_G : real   := 0.0
     );
   port (
     -- Host-side interface signals.
     -- PGS 20180124: Make SD/SDHC run-time selectable
     sdhc_i     : in  std_logic;
+    sclk_alt_i : in  std_logic := '0';  -- '1': run at SPI_FREQ_ALT_G (taken up whenever idle)
+    fast_i     : in  std_logic := '0';  -- K325T clock switch: the master clock is FREQ_FAST_G now
     clk_i      : in  std_logic;         -- Master clock.
     reset_i    : in  std_logic                     := '0';  -- active-high, synchronous  reset.
     rd_i       : in  std_logic                     := '0';  -- active-high read block request.
@@ -212,6 +227,24 @@ end entity;
 
 
 architecture arch of SdCardCtrl is
+  -- phase period of the alternate SPI clock (the normal one when no alternate is given)
+  function pos_or(v, d : real) return real is
+  begin
+    if v > 0.0 then return v; end if;
+    return d;
+  end function;
+  function nmax(a, b : natural) return natural is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+  function alt_phase(f, alt : real; normal : natural) return natural is
+  begin
+    if alt > 0.0 then
+      return integer(round(f / alt / 2.0));
+    end if;
+    return normal;
+  end function;
 
   type CardType_t is (SD_CARD_E, SDHC_CARD_E);  -- Define the different types of SD cards.
   
@@ -257,11 +290,23 @@ begin
     constant MAX_CLKS_PER_SCLK_PHASE_C : natural := integer(round(MAX_CLKS_PER_SCLK_C / 2.0));
     constant INIT_SCLK_PHASE_PERIOD_C  : natural := integer(round(CLKS_PER_INIT_SCLK_C / 2.0));
     constant SCLK_PHASE_PERIOD_C       : natural := integer(round(CLKS_PER_SCLK_C / 2.0));
+    constant ALT_SCLK_PHASE_PERIOD_C   : natural := alt_phase(FREQ_G, SPI_FREQ_ALT_G, SCLK_PHASE_PERIOD_C);
     constant DELAY_BETWEEN_BLOCK_RW_C  : natural := SCLK_PHASE_PERIOD_C;
+    -- K325T clock switch: the same three periods for the fast master clock (FREQ_FAST_G)
+    constant FREQ_F_C                  : real    := pos_or(FREQ_FAST_G, FREQ_G);
+    constant ALT_F_C                   : real    := pos_or(SPI_FREQ_ALT_FAST_G, SPI_FREQ_ALT_G);
+    constant INIT_SCLK_PHASE_PERIOD_F_C : natural := integer(round(FREQ_F_C / INIT_SPI_FREQ_G / 2.0));
+    constant SCLK_PHASE_PERIOD_F_C      : natural := integer(round(FREQ_F_C / SPI_FREQ_G / 2.0));
+    constant ALT_SCLK_PHASE_PERIOD_F_C  : natural := alt_phase(FREQ_F_C, ALT_F_C, SCLK_PHASE_PERIOD_F_C);
+    constant MAX_PHASE_ALL_C : natural := nmax(nmax(MAX_CLKS_PER_SCLK_PHASE_C, INIT_SCLK_PHASE_PERIOD_F_C),
+                                               nmax(nmax(SCLK_PHASE_PERIOD_F_C, ALT_SCLK_PHASE_PERIOD_F_C), ALT_SCLK_PHASE_PERIOD_C));
+    -- divider class: 0 = init, 1 = normal, 2 = alternate; the divider is recomputed every cycle
+    -- from the class and fast_i (the same value as before while fast_i = '0')
+    variable divClass_v : natural range 0 to 2 := 0;
 
     -- Registers for generating slow SPI SCLK from the faster master clock.
-    variable clkDivider_v     : natural range 0 to MAX_CLKS_PER_SCLK_PHASE_C;  -- Holds the SCLK period.
-    variable sclkPhaseTimer_v : natural range 0 to MAX_CLKS_PER_SCLK_PHASE_C;  -- Counts down to zero, then SCLK toggles.
+    variable clkDivider_v     : natural range 0 to MAX_PHASE_ALL_C;  -- Holds the SCLK period.
+    variable sclkPhaseTimer_v : natural range 0 to MAX_PHASE_ALL_C;  -- Counts down to zero, then SCLK toggles.
 
     constant NUM_INIT_CLKS_C : natural := 160;  -- Number of initialization clocks to SD card.
     variable bitCnt_v        : natural range 0 to NUM_INIT_CLKS_C;  -- Tx/Rx bit counter.
@@ -320,6 +365,15 @@ begin
   begin
     if rising_edge(clk_i) then
 
+      -- K325T clock switch: the SCLK divider of the clock selected now
+      if divClass_v = 0 then
+        if fast_i = '1' then clkDivider_v := INIT_SCLK_PHASE_PERIOD_F_C - 1; else clkDivider_v := INIT_SCLK_PHASE_PERIOD_C - 1; end if;
+      elsif divClass_v = 1 then
+        if fast_i = '1' then clkDivider_v := SCLK_PHASE_PERIOD_F_C - 1; else clkDivider_v := SCLK_PHASE_PERIOD_C - 1; end if;
+      else
+        if fast_i = '1' then clkDivider_v := ALT_SCLK_PHASE_PERIOD_F_C - 1; else clkDivider_v := ALT_SCLK_PHASE_PERIOD_C - 1; end if;
+      end if;
+
       -- PGS 20180124 - Update SD/SDHC card type each cycle
       if sdhc_i='1' then
         CARD_TYPE_G <= SDHC_CARD_E;
@@ -367,8 +421,10 @@ begin
           
           when START_INIT =>  -- Deselect the SD card and send it a bunch of clock pulses with MOSI high.
             error_o          <= (others => '0');  -- Clear error flags.
+            divClass_v       := 0;
             clkDivider_v     := INIT_SCLK_PHASE_PERIOD_C - 1;  -- Use slow SPI clock freq during init.
-            sclkPhaseTimer_v := INIT_SCLK_PHASE_PERIOD_C - 1;  -- and set the duration of the next clock phase.
+            if fast_i = '1' then clkDivider_v := INIT_SCLK_PHASE_PERIOD_F_C - 1; end if;
+            sclkPhaseTimer_v := clkDivider_v;  -- and set the duration of the next clock phase.
             sclk_r           <= '0';     -- Start with low clock to the SD card.
             hndShk_r         <= '0';     -- Initialize handshake signal.
             addr_v           := (others => '0');  -- Initialize address.
@@ -441,7 +497,14 @@ begin
             end if;
             
           when WAIT_FOR_HOST_RW =>  -- Wait for the host to read or write a block of data from the SD card.
+            divClass_v       := 1;
             clkDivider_v     := SCLK_PHASE_PERIOD_C - 1;  -- Set SPI clock frequency for normal operation.
+            if fast_i = '1' then clkDivider_v := SCLK_PHASE_PERIOD_F_C - 1; end if;
+            if sclk_alt_i = '1' and SPI_FREQ_ALT_G > 0.0 then
+              divClass_v     := 2;
+              clkDivider_v   := ALT_SCLK_PHASE_PERIOD_C - 1;
+              if fast_i = '1' then clkDivider_v := ALT_SCLK_PHASE_PERIOD_F_C - 1; end if;
+            end if;
             getCmdResponse_v := true;  -- Get R1 response to any commands issued to the SD card.
             if rd_i = '1' and wr_i = '1' then
               -- Flush cache

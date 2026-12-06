@@ -7,8 +7,11 @@ use work.debugtools.all;
 
 entity matrix_to_ascii is
   generic (scan_frequency : integer := 1000;
-           clock_frequency : integer);
+           clock_frequency : integer;
+           -- K325T clock switch: the clock rate while cpu_fast = '1' (0 = clock_frequency)
+           clock_frequency_fast : integer := 0);
   port (Clk : in std_logic;
+        cpu_fast : in std_logic := '0';
         reset_in : in std_logic;
 
         matrix_mode_in : in std_logic;
@@ -44,20 +47,39 @@ end entity matrix_to_ascii;
 
 architecture behavioral of matrix_to_ascii is
   -- Number of CPU cycles between each key scan event.
-  constant keyscan_delay : integer := clock_frequency/(72*scan_frequency);
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  constant CLK_F : integer := or_same(clock_frequency_fast, clock_frequency);
+  function imax(a, b : integer) return integer is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+  -- each constant for the clock after reset (_s) and while cpu_fast = '1' (_f); the plain name is
+  -- the one of the clock selected now
+  constant keyscan_delay_s : integer := clock_frequency/(72*scan_frequency);
+  constant keyscan_delay_f : integer := CLK_F/(72*scan_frequency);
+  signal keyscan_delay : integer range 0 to imax(keyscan_delay_s, keyscan_delay_f) := keyscan_delay_s;
 
-  signal keyscan_counter : integer range 0 to keyscan_delay := 0;
+  signal keyscan_counter : integer range 0 to imax(keyscan_delay_s, keyscan_delay_f) := 0;
   -- Automatic key repeat (just repeats key_valid strobe periodically)
   -- (As key repeat is checked on each of the 72 key tests, we don't need to
   -- divide the maximum repeat counters by 72.)
   signal repeat_key : integer range 0 to 71 := 0;
   -- Approximate MEGA65 ROM key repeat timings (August 2023)
-  constant repeat_start_timer : integer := clock_frequency/scan_frequency/2 * 19/26;
-  constant repeat_again_timer : integer := clock_frequency/scan_frequency/20;
+  constant repeat_start_timer_s : integer := clock_frequency/scan_frequency/2 * 19/26;
+  constant repeat_again_timer_s : integer := clock_frequency/scan_frequency/20;
+  constant repeat_start_timer_f : integer := CLK_F/scan_frequency/2 * 19/26;
+  constant repeat_again_timer_f : integer := CLK_F/scan_frequency/20;
+  signal repeat_start_timer : integer range 0 to imax(repeat_start_timer_s, repeat_start_timer_f) := repeat_start_timer_s;
+  signal repeat_again_timer : integer range 0 to imax(repeat_again_timer_s, repeat_again_timer_f) := repeat_again_timer_s;
 
   signal key_valid_countdown : integer range 0 to 65535 := 0;
 
-  signal repeat_key_timer : integer range 0 to repeat_start_timer := 0;
+  signal repeat_key_timer : integer range 0 to imax(repeat_start_timer_s, repeat_start_timer_f) := 0;
 
   -- This one snoops the input and gets atomically snapshotted at each keyscan interval
   signal matrix_in : std_logic_vector(71 downto 0);
@@ -858,9 +880,15 @@ architecture behavioral of matrix_to_ascii is
   -- Cherry key switches claim a 5 ms debounce time = 1/200th of clock frequency
   -- Using a longer delay based on user reports of occasional unintentional
   -- double-strikes:
-  constant cherry_mx_debounce_time : integer := clock_frequency / 2500;
+  constant cherry_mx_debounce_time_s : integer := clock_frequency / 2500;
+  constant cherry_mx_debounce_time_f : integer := CLK_F / 2500;
+  signal cherry_mx_debounce_time : integer := cherry_mx_debounce_time_s;
 
 begin
+  keyscan_delay <= keyscan_delay_s when cpu_fast = '0' else keyscan_delay_f;
+  repeat_start_timer <= repeat_start_timer_s when cpu_fast = '0' else repeat_start_timer_f;
+  repeat_again_timer <= repeat_again_timer_s when cpu_fast = '0' else repeat_again_timer_f;
+  cherry_mx_debounce_time <= cherry_mx_debounce_time_s when cpu_fast = '0' else cherry_mx_debounce_time_f;
 
   -- This is our first local copy that gets updated continuously by snooping
   -- the incoming column state from the keymapper.  It exists mostly so we have

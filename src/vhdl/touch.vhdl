@@ -5,9 +5,11 @@ use STD.textio.all;
 use work.debugtools.all;
 
 entity touch is
-  generic ( clock_frequency : integer );
+  generic ( clock_frequency : integer;
+            clock_frequency_fast : integer := 0 );   -- K325T clock switch (0 = clock_frequency)
   port (
     clock50mhz : in std_logic;
+    cpu_fast : in std_logic := '0';   -- K325T clock switch: clock50mhz is clock_frequency_fast now
     sda : inout std_logic;
     scl : inout std_logic;
     touch_enabled : in std_logic := '1';
@@ -107,9 +109,10 @@ begin
 
 
   i2c0: entity work.i2c_master
-    generic map ( input_clk => clock_frequency )
+    generic map ( input_clk => clock_frequency, input_clk_fast => clock_frequency_fast )
     port map (
       clk => clock50mhz,
+      fast => cpu_fast,
       reset_n => i2c0_reset,
       ena => i2c0_command_en,
       addr => std_logic_vector(i2c0_address),

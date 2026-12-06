@@ -7,6 +7,13 @@ library unisim;
 use unisim.vcomponents.all;
 
 entity clocking50mhz is
+   generic (
+      -- cpuclock = 810 MHz / cpu_div (20 = 40.5 MHz, every target; 15 = 54 MHz, QMTech K325T option)
+      cpu_div : integer := 20;
+      -- clock324 = 810 MHz / cpu_div_alt (2.5 = 324 MHz, every target; K325T clock switch: 15.0 =
+      -- 54 MHz, the turbo CPU clock, phase-aligned with clock41 = 40.5 MHz from the same VCO)
+      cpu_div_alt : real := 2.5
+   );
    port (
       -- Clock in ports
       clk_in     : in  std_logic;
@@ -112,7 +119,7 @@ begin
     CLKFBOUT_USE_FINE_PS => FALSE,
 
     -- CLKOUT0 = CLK_OUT1 = clock324 = 810MHz/2.5
-    CLKOUT0_DIVIDE_F     => 2.50,
+    CLKOUT0_DIVIDE_F     => cpu_div_alt,
     CLKOUT0_PHASE        => 0.000,
     CLKOUT0_DUTY_CYCLE   => 0.500,
     CLKOUT0_USE_FINE_PS  => FALSE,
@@ -130,7 +137,7 @@ begin
     CLKOUT2_USE_FINE_PS  => FALSE,
 
     -- CLKOUT3 = CLK_OUT4 = clock41 ~= 810MHz/20
-    CLKOUT3_DIVIDE       => 20,
+    CLKOUT3_DIVIDE       => cpu_div,      -- 20: 40.5 MHz; K325T: 15 = 54 MHz
     CLKOUT3_PHASE        => 0.000,
     CLKOUT3_DUTY_CYCLE   => 0.500,
     CLKOUT3_USE_FINE_PS  => FALSE,

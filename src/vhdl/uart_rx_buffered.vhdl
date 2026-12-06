@@ -10,7 +10,10 @@ entity uart_rx_buffered is
            UART_RX : in STD_LOGIC;
            data : out  unsigned(7 downto 0);
            data_ready : out std_logic;
-           data_acknowledge : in std_logic
+           data_acknowledge : in std_logic;
+           -- '1' between frames (waiting for a start bit, also with the line held low after a framing
+           -- error): a K325T clock switch may change the divisor only then
+           between_frames : out std_logic := '1'
 
            );
 end uart_rx_buffered;
@@ -44,7 +47,8 @@ signal rxbuff_empty : std_logic := '1';
 
 signal ack_pending : std_logic := '0';
 
-begin  -- behavioural
+begin
+  between_frames <= '1' when rx_state = Idle else '0';  -- behavioural
 
   process (CLK)
     -- avoid simultaneous read/write of rx buffer
@@ -119,7 +123,7 @@ begin  -- behavioural
         
       -- Sample bit in the middle of the frame
       if rx_state = WaitingForMidBit
-        and bit_timer = '0' & bit_rate_divisor(23 downto 1) then
+        and bit_timer >= '0' & bit_rate_divisor(23 downto 1) then  -- >= (not =): the divisor may drop below the count (K325T clock switch)
 --        report "UART"&name&": reached mid bit point, bit = " & integer'image(bit_position) severity note;
         -- Reached mid bit
         rx_data(bit_position) <= uart_rx_bit;

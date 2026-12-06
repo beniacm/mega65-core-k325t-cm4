@@ -44,9 +44,11 @@
 `endif
 
 module dualshock_controller #(
-   parameter    FREQ = 21_600_000 // frequency of `clk`
+   parameter    FREQ = 21_600_000, // frequency of `clk`
+   parameter    FREQ_FAST = FREQ   // K325T clock switch: frequency of `clk` while fast = 1
 ) (
    input        clk,             // Any main clock faster than 1Mhz 
+   input        fast,            // K325T clock switch: clk runs at FREQ_FAST now
    input        I_RSTn,          //  MAIN RESET
 
    output       O_psCLK,         //  psCLK CLK OUT
@@ -67,14 +69,17 @@ reg I_CLK;          // SPI clock at 125Khz
 reg R_CE, F_CE;     // rising and falling edge pulses of I_CLK
 
 localparam CLK_DELAY = FREQ / 125_000 / 2;
-reg [$clog2(CLK_DELAY)-1:0] clk_cnt;
+localparam CLK_DELAY_F = FREQ_FAST / 125_000 / 2;
+localparam CLK_DELAY_MAX = CLK_DELAY > CLK_DELAY_F ? CLK_DELAY : CLK_DELAY_F;
+reg [$clog2(CLK_DELAY_MAX)-1:0] clk_cnt;
+wire [$clog2(CLK_DELAY_MAX)-1:0] clk_lim = fast ? CLK_DELAY_F-1 : CLK_DELAY-1;   // of the clock selected now
 
 // Generate I_CLK, F_CE, R_CE
 always @(posedge clk) begin
     clk_cnt <= clk_cnt + 1;
     R_CE <= 0;
     F_CE <= 0;
-    if (clk_cnt == CLK_DELAY-1) begin
+    if (clk_cnt >= clk_lim) begin
         I_CLK <= ~I_CLK;
         R_CE <= ~I_CLK;
         F_CE <= I_CLK;

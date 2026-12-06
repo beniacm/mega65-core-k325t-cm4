@@ -116,7 +116,7 @@ begin
 	end if;
 end process;
 
-bitDone <= '1' when (bitTmr = BIT_TMR_MAX) else
+bitDone <= '1' when (bitTmr >= BIT_TMR_MAX) else  -- >= (not =): the divisor may drop below the count (K325T clock switch)
 				'0';
 
 bit_counting_process : process (CLK)

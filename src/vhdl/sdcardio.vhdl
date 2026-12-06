@@ -56,10 +56,13 @@ use work.cputypes.all;
 entity sdcardio is
   generic (
     target : mega65_target_t;
-    cpu_frequency : integer
+    cpu_frequency : integer;
+    -- K325T clock switch: the CPU clock rate while cpu_fast = '1' (0 = cpu_frequency)
+    cpu_frequency_fast : integer := 0
     );
   port (
     clock : in std_logic;
+    cpu_fast : in std_logic := '0';
     pixelclk : in std_logic;
     reset : in std_logic;
     sdcardio_cs : in std_logic;
@@ -428,7 +431,53 @@ architecture behavioural of sdcardio is
   signal f011_reg_step : unsigned(7 downto 0) := x"80"; -- 8ms steps
   signal f011_reg_pcode : unsigned(7 downto 0) := x"00";
   signal counter_16khz : integer := 0;
-  constant cycles_per_16khz : integer :=  (cpu_frequency/16000);
+  -- K325T clock switch: every real-time constant below exists for the clock after reset (_s, from
+  -- cpu_frequency) and for the fast clock (_f, from CPU_F); the plain name is a signal holding the
+  -- one of the clock selected now (cpu_fast).  One fixed clock: _s = _f, as before.
+  function or_same(v, d : integer) return integer is
+  begin
+    if v = 0 then return d; end if;
+    return v;
+  end function;
+  function imax(a, b : integer) return integer is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+  constant CPU_F : integer := or_same(cpu_frequency_fast, cpu_frequency);
+  constant cycles_per_16khz_s : integer :=  (cpu_frequency/16000);
+  constant cycles_per_16khz_f : integer :=  (CPU_F/16000);
+  signal cycles_per_16khz : integer := cycles_per_16khz_s;
+  -- Real-time floppy constants, from cpu_frequency; each equals the literal it replaces at
+  -- 40.5 MHz (all targets but the K325T at 54 MHz): MFM bit cell 2 us DD / 1 us HD, the
+  -- 12 us step pulse, the 64 us write pick window, 0.5 s write cooldown, ~2.5 s rotation reserve.
+  constant cycles_dd_s : integer := cpu_frequency / 500000;            -- 81
+  constant cycles_dd_f : integer := CPU_F / 500000;
+  signal cycles_dd : integer range 0 to 255 := cycles_dd_s;
+  -- SD bus 1 SPI clock (see sd0): the normal 25.0 at 40.5 MHz, 16.67 (-> clock/4) above
+  function sd_alt_f(f : integer) return real is
+  begin
+    if f > 40500000 then return 16.67; end if;
+    return 25.0;
+  end function;
+  constant sd_alt_freq : real := sd_alt_f(cpu_frequency);
+  constant sd_alt_freq_f : real := sd_alt_f(CPU_F);
+  constant cycles_hd_s : integer := cpu_frequency / 1000000;           -- 40
+  constant step_pulse_cycles_s : integer := cpu_frequency / 81000;     -- 500
+  constant write_cooldown_cycles_s : integer := cpu_frequency / 2;     -- 20250000
+  constant rotation_reserve_cycles_s : integer := integer(100000000.0 * real(cpu_frequency) / 40500000.0);  -- 100000000
+  constant cycles_hd_f : integer := CPU_F / 1000000;
+  constant step_pulse_cycles_f : integer := CPU_F / 81000;
+  constant write_cooldown_cycles_f : integer := CPU_F / 2;
+  constant rotation_reserve_cycles_f : integer := integer(100000000.0 * real(CPU_F) / 40500000.0);
+  constant index_wait_cycles_s : integer := cpu_frequency / 4;
+  constant index_wait_cycles_f : integer := CPU_F / 4;
+  signal cycles_hd : integer range 0 to 255 := cycles_hd_s;
+  signal step_pulse_cycles : integer := step_pulse_cycles_s;
+  signal write_cooldown_cycles : integer range 0 to imax(write_cooldown_cycles_s, write_cooldown_cycles_f) := write_cooldown_cycles_s;
+  signal rotation_reserve_cycles : integer range 0 to imax(rotation_reserve_cycles_s, rotation_reserve_cycles_f) := rotation_reserve_cycles_s;
+  signal index_wait_cycles : integer := index_wait_cycles_s;
+  signal cycles_dd_u, cycles_hd_u : unsigned(7 downto 0) := to_unsigned(cycles_dd_s, 8);  -- for port maps
   signal busy_countdown : unsigned(15 downto 0) := x"0000";
 
   signal cycles_per_interval : unsigned(7 downto 0)
@@ -490,14 +539,16 @@ architecture behavioural of sdcardio is
   signal fdc_sector_found_hd : std_logic := '0';
   signal last_fdc_sector_found_hd : std_logic := '0';
   signal write_rate_override : std_logic := '0';
-  signal write_saved_cycles_per_interval : unsigned(7 downto 0) := x"51";
+  signal write_saved_cycles_per_interval : unsigned(7 downto 0) := to_unsigned(cycles_dd_s,8);
   signal write_saved_variable_data_rate : std_logic := '1';
   signal write_saved_encoding_mode : unsigned(3 downto 0) := x"0";
   -- A fixed-rate reader found the sector first: wait this long for the
   -- variable reader to find it too before committing to the fixed rate.
-  constant write_pick_window : integer := 2592; -- 2 bytes at DD (64us)
+  constant write_pick_window_s : integer := cpu_frequency / 15625; -- 2 bytes at DD (64us): 2592 at 40.5 MHz
+  constant write_pick_window_f : integer := CPU_F / 15625;
+  signal write_pick_window : integer range 0 to imax(write_pick_window_s, write_pick_window_f) := write_pick_window_s;
   signal write_pick_pending : std_logic := '0';
-  signal write_pick_countdown : integer range 0 to write_pick_window := 0;
+  signal write_pick_countdown : integer range 0 to imax(write_pick_window_s, write_pick_window_f) := 0;
   signal write_pick_dd : std_logic := '0';
   signal fdc_2x_select : std_logic := '0';
   signal auto_fdc_2x_select : std_logic := '1';
@@ -518,7 +569,7 @@ architecture behavioural of sdcardio is
   signal fdc_rotation_timeout : integer range 0 to 10 := 0;
   signal rotation_count : integer range 0 to 15 := 0;
   signal index_wait_timeout : integer := 0;
-  signal fdc_rotation_timeout_reserve_counter : integer range 0 to 100000000 := 0;
+  signal fdc_rotation_timeout_reserve_counter : integer range 0 to imax(rotation_reserve_cycles_s, rotation_reserve_cycles_f) := 0;
 
   signal fdc_bytes_read : unsigned(15 downto 0) := x"0000";
   signal sd_wrote_byte : std_logic := '0';
@@ -527,7 +578,7 @@ architecture behavioural of sdcardio is
   -- (Actually the auto-tuner is now effectively defunct, as the bug that caused
   -- us to implement it has now been fixed).
   signal fdc_writing : std_logic := '0';
-  signal fdc_writing_cooldown : integer range 0 to 20250000 := 0;
+  signal fdc_writing_cooldown : integer range 0 to imax(cpu_frequency / 2, CPU_F / 2) := 0;
 
   -- fdc_sector_operation flag is set whenever we are doing an action
   -- where auto-stepping to the correct track is safe and helpful.
@@ -656,7 +707,7 @@ architecture behavioural of sdcardio is
   signal f_index_history : std_logic_vector(7 downto 0) := (others => '1');
   signal last_f_index : std_logic := '0';
   signal f_index_rising_edge : std_logic := '0';
-  signal step_countdown : integer range 0 to 511 := 0;
+  signal step_countdown : integer range 0 to 1023 := 0;
 
   signal crc_reset : std_logic := '1';
   signal crc_feed : std_logic := '0';
@@ -672,17 +723,17 @@ architecture behavioural of sdcardio is
 
   -- Track info data from track info block
   signal dd_track_info_valid : std_logic := '0';
-  signal dd_track_info_rate : unsigned(7 downto 0) := to_unsigned(40,8);
+  signal dd_track_info_rate : unsigned(7 downto 0) := to_unsigned(cycles_hd_s,8);
   signal dd_track_info_track : unsigned(7 downto 0) := to_unsigned(255,8);
   signal dd_track_info_encoding : unsigned(7 downto 0) := x"00";
   signal dd_track_info_sectors : unsigned(7 downto 0) := x"00";
   signal hd_track_info_valid : std_logic := '0';
-  signal hd_track_info_rate : unsigned(7 downto 0) := to_unsigned(40,8);
+  signal hd_track_info_rate : unsigned(7 downto 0) := to_unsigned(cycles_hd_s,8);
   signal hd_track_info_track : unsigned(7 downto 0) := to_unsigned(255,8);
   signal hd_track_info_encoding : unsigned(7 downto 0) := x"00";
   signal hd_track_info_sectors : unsigned(7 downto 0) := x"00";
 
-  signal track_info_rate : unsigned(7 downto 0) := to_unsigned(40,8);
+  signal track_info_rate : unsigned(7 downto 0) := to_unsigned(cycles_hd_s,8);
   signal track_info_track : unsigned(7 downto 0) := to_unsigned(255,8);
   signal track_info_encoding : unsigned(7 downto 0) := x"00";
   signal track_info_sectors : unsigned(7 downto 0) := x"00";
@@ -703,6 +754,18 @@ architecture behavioural of sdcardio is
 
 begin  -- behavioural
 
+  -- K325T clock switch: real-time constants of the clock selected now
+  cycles_per_16khz <= cycles_per_16khz_s when cpu_fast = '0' else cycles_per_16khz_f;
+  cycles_dd <= cycles_dd_s when cpu_fast = '0' else cycles_dd_f;
+  cycles_hd <= cycles_hd_s when cpu_fast = '0' else cycles_hd_f;
+  cycles_dd_u <= to_unsigned(cycles_dd, 8);
+  cycles_hd_u <= to_unsigned(cycles_hd, 8);
+  step_pulse_cycles <= step_pulse_cycles_s when cpu_fast = '0' else step_pulse_cycles_f;
+  write_cooldown_cycles <= write_cooldown_cycles_s when cpu_fast = '0' else write_cooldown_cycles_f;
+  rotation_reserve_cycles <= rotation_reserve_cycles_s when cpu_fast = '0' else rotation_reserve_cycles_f;
+  index_wait_cycles <= index_wait_cycles_s when cpu_fast = '0' else index_wait_cycles_f;
+  write_pick_window <= write_pick_window_s when cpu_fast = '0' else write_pick_window_f;
+
 --**********************************************************************
   -- SD card controller module.
   --**********************************************************************
@@ -720,9 +783,10 @@ begin  -- behavioural
   end generate;
 
   touch0: entity work.touch
-    generic map ( clock_frequency => cpu_frequency)
+    generic map ( clock_frequency => cpu_frequency, clock_frequency_fast => cpu_frequency_fast)
     port map (
       clock50mhz => clock,
+      cpu_fast => cpu_fast,
       sda => touchSDA,
       scl => touchSCL,
       touch_enabled => touch_enabled,
@@ -758,9 +822,10 @@ begin  -- behavioural
       );
 
   i2c0: entity work.i2c_master
-    generic map ( input_clk => cpu_frequency )
+    generic map ( input_clk => cpu_frequency, input_clk_fast => cpu_frequency_fast )
     port map (
       clk => clock,
+      fast => cpu_fast,
       reset_n => i2c0_reset,
       ena => i2c0_command_en,
       addr => std_logic_vector(i2c0_address),
@@ -774,9 +839,10 @@ begin  -- behavioural
       );
 
   i2c1: entity work.i2c_master
-    generic map ( input_clk => cpu_frequency )
+    generic map ( input_clk => cpu_frequency, input_clk_fast => cpu_frequency_fast )
     port map (
       clk => clock,
+      fast => cpu_fast,
       reset_n => i2c1_reset,
       ena => i2c1_command_en,
       addr => std_logic_vector(i2c1_address),
@@ -795,8 +861,20 @@ begin  -- behavioural
   sd0: entity work.sdcardctrl
     -- QMTech K325T: CS high during the power-up clocks and >= 8 clocks between commands (the
     -- J12 card misreads a command that follows its R1 to CMD0 after only 2 clocks)
-    generic map (DESELECT_CS_G => target = qmtechk325t)
+    -- FREQ_G: this controller has always been given 50.0 for the 40.5 MHz clock (normal SCLK =
+    -- clock/2 = 20.25 MHz, init = clock/126 = 321 kHz); it scales with cpu_frequency, so a 54 MHz
+    -- K325T keeps SCLK = clock/2 (27 MHz) on bus 0 (the Rockchip's card emulation) and init at
+    -- 54 MHz/166 = 325 kHz.  Bus 1 (sd_interface_select = 1, a real card on the K325T's J12 Pmod)
+    -- uses SPI_FREQ_ALT_G: 25.0 (= normal, clock/2) at 40.5 MHz, 16.67 (clock/4 = 13.5 MHz) above.
+    -- For every 40.5 MHz target all values are the ones of before.
+    generic map (DESELECT_CS_G => target = qmtechk325t,
+                 FREQ_G => 50.0 * real(cpu_frequency) / 40500000.0,
+                 SPI_FREQ_ALT_G => sd_alt_freq,
+                 -- K325T clock switch: the same for the fast clock, used while cpu_fast = '1'
+                 FREQ_FAST_G => 50.0 * real(CPU_F) / 40500000.0,
+                 SPI_FREQ_ALT_FAST_G => sd_alt_freq_f)
     port map (
+      fast_i => cpu_fast,
       cs_bo => cs_bo,
       mosi_o => mosi_o,
       miso_i => miso_i,
@@ -811,6 +889,7 @@ begin  -- behavioural
 
       addr_i => std_logic_vector(sd_sector),
       sdhc_i => sdhc_mode,
+      sclk_alt_i => sd_interface_select_internal,
       rd_i =>  sd_doread,
       wr_i =>  sd_dowrite,
       write_multi => sd_write_multi,
@@ -933,7 +1012,7 @@ begin  -- behavioural
     clock40mhz => clock,
     f_rdata => f_rdata_drive,
     encoding_mode => x"0", -- Always MFM for single-rate decoder
-    cycles_per_interval => to_unsigned(81,8),
+    cycles_per_interval => cycles_dd_u,
     invalidate => fdc_read_invalidate,
     packed_rdata => packed_rdata,
 
@@ -975,7 +1054,7 @@ begin  -- behavioural
     clock40mhz => clock,
     f_rdata => f_rdata_drive,
     encoding_mode => x"0", -- Always MFM for HD-rate TIB decoder
-    cycles_per_interval => to_unsigned(40,8),
+    cycles_per_interval => cycles_hd_u,
     invalidate => fdc_read_invalidate,
 
     target_track => target_track,
@@ -1887,7 +1966,7 @@ begin  -- behavioural
 
       if reset='0' then
         -- Return to DD data rate on reset
-        cycles_per_interval <= x"51";
+        cycles_per_interval <= to_unsigned(cycles_dd,8);   -- x"51" at 40.5 MHz
         -- Also re-enable C65 bug compatibility
         hw_errata_level <= x"00";
       end if;
@@ -2080,7 +2159,7 @@ begin  -- behavioural
 
 
       -- Check 16KHz timer to see if we need to do anything
-      if counter_16khz /= cycles_per_16khz then
+      if counter_16khz < cycles_per_16khz then   -- < (not /=): a switch to the slower clock may leave it above
         counter_16khz <= counter_16khz + 1;
       else
         counter_16khz <= 0;
@@ -2112,10 +2191,10 @@ begin  -- behavioural
       if autotune_enable = '1' and fdc_sector_operation='1' then
         if autotune_step='1' and last_autotune_step='0' then
           f_step <= '0';
-          step_countdown <= 500;
+          step_countdown <= step_pulse_cycles;
           -- reset track info when stepping
           track_info_track <= x"FF";
-          track_info_rate <= x"51";
+          track_info_rate <= to_unsigned(cycles_dd,8);
           track_info_encoding <= x"00";
           track_info_sectors <= x"00";
           f_stepdir <= autotune_stepdir;
@@ -2126,10 +2205,10 @@ begin  -- behavioural
           f_step <= '0';
           -- reset track info when stepping
           track_info_track <= x"FF";
-          track_info_rate <= x"51";
+          track_info_rate <= to_unsigned(cycles_dd,8);
           track_info_encoding <= x"00";
           track_info_sectors <= x"00";
-          step_countdown <= 500;
+          step_countdown <= step_pulse_cycles;
           f_stepdir <= autotune2x_stepdir;
         elsif autotune2x_step='0' and last_autotune2x_step='1' then
           f_step <= '1';
@@ -2559,7 +2638,7 @@ begin  -- behavioural
                     fdc_rotation_timeout <= 10;
                     -- If no physical drive, we won't get SYNC pulses, so
                     -- should have an absolute timeout of 2 seconds
-                    fdc_rotation_timeout_reserve_counter <= 100000000;
+                    fdc_rotation_timeout_reserve_counter <= rotation_reserve_cycles;
 
                     -- Mark F011 as busy with FDC job
                     f011_busy <= '1';
@@ -2567,7 +2646,7 @@ begin  -- behavioural
                     f011_rnf <= '0';
 
                     -- Allow 250ms per rotation (they should be ~200ms)
-                    index_wait_timeout <= cpu_frequency / 4;
+                    index_wait_timeout <= index_wait_cycles;
 
                     sd_state <= FDCReadingSectorWait;
                   else
@@ -2650,11 +2729,11 @@ begin  -- behavioural
                     fdc_sector_operation <= '1';
                     -- Setup timeouts etc
                     fdc_rotation_timeout <= 10;
-                    fdc_rotation_timeout_reserve_counter <= 100000000;
+                    fdc_rotation_timeout_reserve_counter <= rotation_reserve_cycles;
                     f011_busy <= '1';
                     f011_rnf <= '0';
                     f011_crc <= '0';
-                    index_wait_timeout <= cpu_frequency / 4;
+                    index_wait_timeout <= index_wait_cycles;
                   elsif virtualise_f011_drive1='0' and f011_ds="001" and use_real_floppy2='1' then
                     -- Access to real second floppy drive
                     sd_state <= F011WriteSectorRealDriveWait;
@@ -2663,11 +2742,11 @@ begin  -- behavioural
                     fdc_sector_operation <= '1';
                     -- Setup timeouts etc
                     fdc_rotation_timeout <= 10;
-                    fdc_rotation_timeout_reserve_counter <= 100000000;
+                    fdc_rotation_timeout_reserve_counter <= rotation_reserve_cycles;
                     f011_busy <= '1';
                     f011_rnf <= '0';
                     f011_crc <= '0';
-                    index_wait_timeout <= cpu_frequency / 4;
+                    index_wait_timeout <= index_wait_cycles;
                   elsif f011_ds(2 downto 1) /= x"00" then
                     -- only 2 drives supported for now
                     f011_rnf <= '1';
@@ -2717,11 +2796,11 @@ begin  -- behavioural
                   end if;
                   f_step <= '0';
                   f_stepdir <= '1';
-                  step_countdown <= 500;
+                  step_countdown <= step_pulse_cycles;
 
                   -- reset track info when stepping
                   track_info_track <= x"FF";
-                  track_info_rate <= x"51";
+                  track_info_rate <= to_unsigned(cycles_dd,8);
                   track_info_encoding <= x"00";
                   track_info_sectors <= x"00";
 
@@ -2762,11 +2841,11 @@ begin  -- behavioural
                 when x"18" =>         -- head step in
                   f_step <= '0';
                   f_stepdir <= '0';
-                  step_countdown <= 500;
+                  step_countdown <= step_pulse_cycles;
 
                   -- reset track info when stepping
                   track_info_track <= x"FF";
-                  track_info_rate <= x"51";
+                  track_info_rate <= to_unsigned(cycles_dd,8);
                   track_info_encoding <= x"00";
                   track_info_sectors <= x"00";
 
@@ -3246,7 +3325,7 @@ begin  -- behavioural
 
               f_stepdir <= fastio_wdata(4);
               f_step <= fastio_wdata(3);
-              step_countdown <= 500;
+              step_countdown <= step_pulse_cycles;
 --              f_wdata <= fastio_wdata(2);
               f_wgate <= fastio_wdata(1);
               f_side1 <= fastio_wdata(0);
@@ -3695,7 +3774,7 @@ begin  -- behavioural
         when FDCFormatTrackSyncWait =>
           -- Wait for negative edge on f_sync line
 
-          fdc_writing_cooldown <= 20250000;
+          fdc_writing_cooldown <= write_cooldown_cycles;
 
           if f_index_history(7) /= f_index_history(0) then
             report "FLOPPY: Format Track Sync wait: f_index=" & std_logic'image(f_index)
@@ -3720,7 +3799,7 @@ begin  -- behavioural
           -- Close write gate and finish formatting when we hit the next
           -- negative edge on the INDEX hole sensor of the floppy.
 
-          fdc_writing_cooldown <= 20250000;
+          fdc_writing_cooldown <= write_cooldown_cycles;
 
           if fw_ready_for_next /= last_fw_ready_for_next then
             report "FLOPPY: Format Track Active: fw_ready_for_next = " & std_logic'image(fw_ready_for_next)
@@ -3753,7 +3832,7 @@ begin  -- behavioural
         when FDCAutoFormatTrackSyncWait =>
           -- Wait for negative edge on f_sync line
 
-          fdc_writing_cooldown <= 20250000;
+          fdc_writing_cooldown <= write_cooldown_cycles;
 
           if f_index_history(7) /= f_index_history(0) then
             report "FLOPPY: Format Track Sync wait: f_index=" & std_logic'image(f_index)
@@ -3787,10 +3866,10 @@ begin  -- behavioural
             saved_cycles_per_interval <= cycles_per_interval;
             saved_fdc_encoding_mode <= fdc_encoding_mode;
             fdc_encoding_mode <= x"0"; -- MFM for Track Info Blocks
-            if cycles_per_interval < 60 then
-              cycles_per_interval <= to_unsigned(40,8);
+            if cycles_per_interval < (cycles_dd + cycles_hd) / 2 then
+              cycles_per_interval <= to_unsigned(cycles_hd,8);
             else
-              cycles_per_interval <= to_unsigned(81,8);
+              cycles_per_interval <= to_unsigned(cycles_dd,8);
             end if;
 
           end if;
@@ -4096,9 +4175,9 @@ begin  -- behavioural
               fdc_variable_data_rate <= '0';
               fdc_encoding_mode <= x"0";
               if wr_start_dd then
-                cycles_per_interval <= to_unsigned(81,8);
+                cycles_per_interval <= to_unsigned(cycles_dd,8);
               else
-                cycles_per_interval <= to_unsigned(40,8);
+                cycles_per_interval <= to_unsigned(cycles_hd,8);
               end if;
             end if;
             -- Indicate that we still have the gap and sync mark bytes etc to write
@@ -4256,7 +4335,7 @@ begin  -- behavioural
             if (f_index_rising_edge='1') or index_wait_timeout=0 then
               rotation_count <= rotation_count + 1;
               -- Allow 250ms per rotation (they should be ~200ms)
-              index_wait_timeout <= cpu_frequency / 4;
+              index_wait_timeout <= index_wait_cycles;
             end if;
             if ((f_index_rising_edge='1') and (fdc_sector_found='0') and (fdc_sector_found_2x='0')) or index_wait_timeout=0 then
               -- Index hole is here. Decrement rotation counter,

@@ -54,6 +54,10 @@ use work.cputypes.all;
 
 entity machine is
   generic (cpu_frequency : integer;
+           -- K325T clock switch: the turbo CPU clock (54000000) while cpu_frequency (40500000) is the
+           -- clock after reset; 0 = one fixed clock.  Everything that counts real time in CPU cycles
+           -- uses the rate of the clock selected at run time (cpu_fast).
+           cpu_frequency_fast : integer := 0;
            hyper_installed : boolean := false;
            target : mega65_target_t;
            num_eth_rx_buffers : integer := 4;
@@ -236,6 +240,8 @@ entity machine is
          -- K325T: the Rockchip bridge has delivered the keyboard state since configuration
          -- (soft_rtc $FFD71FE bit 0; HYPPO waits for it before its boot key checks)
          kbd_valid : in std_logic := '0';
+         -- K325T clock switch: the CPU clock select (BUFGMUX_CTRL S; 0 = cpu_frequency, 1 = fast)
+         cpu_fast : out std_logic := '0';
 
         fa_left_drain_n : out std_logic;
         fa_right_drain_n : out std_logic;
@@ -456,8 +462,12 @@ end machine;
 architecture Behavioral of machine is
 
   component uart_monitor is
+    generic ( BIT_DIV_RESET : integer := 19; BIT_DIV_FAST : integer := 19 );
     port (
       reset : in std_logic;
+      fast : in std_logic := '0';
+      pause_tx : in std_logic := '0';
+      uart_idle : out std_logic := '1';
       reset_out : out std_logic := '1';
       monitor_hyper_trap : out std_logic := '1';
       clock : in std_logic;
@@ -845,6 +855,18 @@ architecture Behavioral of machine is
   signal d031_write_toggle : std_logic;
 
   signal viciv_frame_indicate : std_logic;
+  signal viciv_frame_indicate_c : std_logic := '0';  -- K325T: cpuclock copy for iomapper
+  -- K325T clock switch (cpu_frequency_fast /= 0): rate of the turbo clock, clock select, turbo bit
+  function fast_rate(f, ff : integer) return integer is
+  begin
+    if ff = 0 then return f; end if;
+    return ff;
+  end function;
+  constant CPU_HZ_FAST : integer := fast_rate(cpu_frequency, cpu_frequency_fast);
+  signal cpu_fast_i : std_logic := '0';
+  signal cpu_turbo : std_logic := '0';
+  signal clksw_pending : std_logic := '0';   -- gs4510: a clock switch is requested (monitor TX pauses)
+  signal mon_uart_idle : std_logic := '1';   -- monitor UART RX and TX between frames
 
   signal eth_hyperrupt : std_logic;
 
@@ -878,6 +900,29 @@ architecture Behavioral of machine is
   signal interlace_mode : std_logic;
   signal mono_mode : std_logic;
   signal v400_mode : std_logic;
+
+  -- K325T: pixel-clock copies (k325t_px below) of CPU-domain signals read by the pixel-clock
+  -- blocks (visual keyboard, matrix compositor, VIC-IV light pen)
+  signal visual_keyboard_enable_p : std_logic;
+  signal keyboard_at_top_p : std_logic;
+  signal alternate_keyboard_p : std_logic;
+  signal zoom_en_osk_p : std_logic;
+  signal zoom_en_always_p : std_logic;
+  signal osk_debug_display_p : std_logic;
+  signal osk_key1_p : unsigned(7 downto 0);
+  signal osk_key2_p : unsigned(7 downto 0);
+  signal osk_key3_p : unsigned(7 downto 0);
+  signal osk_key4_p : unsigned(7 downto 0);
+  signal osk_touch1_valid_p : std_logic := '0';
+  signal osk_touch1_x_p : unsigned(13 downto 0) := to_unsigned(0,14);
+  signal osk_touch1_y_p : unsigned(11 downto 0) := to_unsigned(0,12);
+  signal osk_touch2_valid_p : std_logic := '0';
+  signal osk_touch2_x_p : unsigned(13 downto 0) := to_unsigned(0,14);
+  signal osk_touch2_y_p : unsigned(11 downto 0) := to_unsigned(0,12);
+  signal monitor_char_out_p : unsigned(7 downto 0);
+  signal monitor_char_out_valid_p : std_logic := '0';
+  signal secure_mode_triage_required_p : std_logic := '0';
+  signal matrix_rain_seed_p : unsigned(15 downto 0);
 
 begin
 
@@ -1139,7 +1184,9 @@ begin
   end process;
 
   cpu0: entity work.gs4510
-    generic map(target => target, chipram_size => chipram_size, chipram_1mb => chipram_1mb)
+    generic map(target => target, chipram_size => chipram_size, chipram_1mb => chipram_1mb,
+                fast_clock => target = qmtechk325t and CPU_HZ_FAST = 54000000,
+                clk_switch => target = qmtechk325t and CPU_HZ_FAST /= cpu_frequency)
     port map(
       raster_line => vicii_raster(8 downto 0),   -- K325T raster DMA list
       phi_1mhz => phi_1mhz,
@@ -1293,6 +1340,10 @@ begin
       chipram_dataout32 => chipram_data32,
 
       cpu_leds => cpu_leds,
+      turbo_out => cpu_turbo,
+      cpu_fast_out => cpu_fast_i,
+      clksw_pending_out => clksw_pending,
+      clksw_uart_idle => mon_uart_idle,
 
       fastio_addr => fastio_addr,
       fastio_addr_fast => fastio_addr_fast,
@@ -1392,7 +1443,8 @@ begin
 
   viciv0: entity work.viciv
     generic map ( hyper_installed => hyper_installed, chipram_size => chipram_size,
-                  colour_ram_64k => colour_ram_64k )
+                  colour_ram_64k => colour_ram_64k,
+                  cfg_px_sync => target = qmtechk325t )
     port map (
       colour_ram_64k_en => xctl(2),
       fast_rrb_en => xctl(4),
@@ -1432,9 +1484,9 @@ begin
       irq             => vic_irq,
       reset           => reset_combined,
 
-      touch_active => osk_touch1_valid,
-      touch_x => osk_touch1_x,
-      touch_y => osk_touch1_y,
+      touch_active => osk_touch1_valid_p,
+      touch_x => osk_touch1_x_p,
+      touch_y => osk_touch1_y_p,
 
       -- Configuration information for pixel_driver
       pal50_select => pal50_select,
@@ -1525,14 +1577,14 @@ begin
     pixelclock => pixelclock,
     pal_mode => pal50_select,
 
-    monitor_char_in => monitor_char_out,
-    monitor_char_valid => monitor_char_out_valid,
+    monitor_char_in => monitor_char_out_p,
+    monitor_char_valid => monitor_char_out_valid_p,
     terminal_emulator_ready => terminal_emulator_ready,
     terminal_emulator_ack => terminal_emulator_ack,
 
     matrix_rdata => matrix_rdata,
     matrix_fetch_address => matrix_fetch_address,
-    seed => matrix_rain_seed,
+    seed => matrix_rain_seed_p,
 
     external_frame_x_zero => external_frame_x_zero,
     external_frame_y_zero => external_frame_y_zero,
@@ -1543,11 +1595,11 @@ begin
     pixel_y_scale_200 => to_unsigned(2,4),
     pixel_y_scale_400 => to_unsigned(1,4),
     osk_ystart => osk_ystart,
-    visual_keyboard_enable => visual_keyboard_enable,
-    keyboard_at_top => keyboard_at_top,
+    visual_keyboard_enable => visual_keyboard_enable_p,
+    keyboard_at_top => keyboard_at_top_p,
 
     matrix_mode_enable => protected_hardware_sig(6),
-    secure_mode_flag =>  secure_mode_triage_required,
+    secure_mode_flag =>  secure_mode_triage_required_p,
 
     vgared_in => vgared_viciv,
     vgagreen_in => vgagreen_viciv,
@@ -1557,6 +1609,76 @@ begin
     vgagreen_out => vgagreen_rain,
     vgablue_out => vgablue_rain
     );
+
+
+  -- K325T: the visual keyboard, the matrix compositor (monitor character handshake: data and
+  -- valid change together and valid is a level held until terminal_emulator_ack, so one more
+  -- register on both delays the handshake by a pixel clock and cannot lose or repeat a character)
+  -- and the VIC-IV light pen read these CPU-domain signals through a pixel-clock register, so no
+  -- CPU -> pixel path has to fit between close clock edges.  Other targets: plain wires.
+  k325t_px: if target = qmtechk325t generate
+    process (pixelclock) is
+    begin
+      if rising_edge(pixelclock) then
+        visual_keyboard_enable_p <= visual_keyboard_enable;
+        keyboard_at_top_p <= keyboard_at_top;
+        alternate_keyboard_p <= alternate_keyboard;
+        zoom_en_osk_p <= zoom_en_osk;
+        zoom_en_always_p <= zoom_en_always;
+        osk_debug_display_p <= osk_debug_display;
+        osk_key1_p <= osk_key1;
+        osk_key2_p <= osk_key2;
+        osk_key3_p <= osk_key3;
+        osk_key4_p <= osk_key4;
+        osk_touch1_valid_p <= osk_touch1_valid;
+        osk_touch1_x_p <= osk_touch1_x;
+        osk_touch1_y_p <= osk_touch1_y;
+        osk_touch2_valid_p <= osk_touch2_valid;
+        osk_touch2_x_p <= osk_touch2_x;
+        osk_touch2_y_p <= osk_touch2_y;
+        monitor_char_out_p <= monitor_char_out;
+        monitor_char_out_valid_p <= monitor_char_out_valid;
+        secure_mode_triage_required_p <= secure_mode_triage_required;
+        matrix_rain_seed_p <= matrix_rain_seed;
+      end if;
+    end process;
+  end generate;
+  -- K325T: viciv_frame_indicate (pixel clock, high for one raster line per frame) reaches the
+  -- iomapper (CIA TOD falling-edge detectors, keyboard) through one cpuclock register: every
+  -- edge arrives one CPU cycle later, none is lost or repeated (the level lasts ~64 us).
+  k325t_fi: if target = qmtechk325t generate
+    process (cpuclock) is
+    begin
+      if rising_edge(cpuclock) then
+        viciv_frame_indicate_c <= viciv_frame_indicate;
+      end if;
+    end process;
+  end generate;
+  other_fi: if target /= qmtechk325t generate
+    viciv_frame_indicate_c <= viciv_frame_indicate;
+  end generate;
+  other_px: if target /= qmtechk325t generate
+    visual_keyboard_enable_p <= visual_keyboard_enable;
+    keyboard_at_top_p <= keyboard_at_top;
+    alternate_keyboard_p <= alternate_keyboard;
+    zoom_en_osk_p <= zoom_en_osk;
+    zoom_en_always_p <= zoom_en_always;
+    osk_debug_display_p <= osk_debug_display;
+    osk_key1_p <= osk_key1;
+    osk_key2_p <= osk_key2;
+    osk_key3_p <= osk_key3;
+    osk_key4_p <= osk_key4;
+    osk_touch1_valid_p <= osk_touch1_valid;
+    osk_touch1_x_p <= osk_touch1_x;
+    osk_touch1_y_p <= osk_touch1_y;
+    osk_touch2_valid_p <= osk_touch2_valid;
+    osk_touch2_x_p <= osk_touch2_x;
+    osk_touch2_y_p <= osk_touch2_y;
+    monitor_char_out_p <= monitor_char_out;
+    monitor_char_out_valid_p <= monitor_char_out_valid;
+    secure_mode_triage_required_p <= secure_mode_triage_required;
+    matrix_rain_seed_p <= matrix_rain_seed;
+  end generate;
 
   visual_keyboard0 : entity work.visual_keyboard
     port map(
@@ -1588,29 +1710,29 @@ begin
       vgablue_out => vgablue_osk,
 
       -- Configuration for the visual keyboard
-      visual_keyboard_enable => visual_keyboard_enable,
-      osk_debug_display => osk_debug_display,
-      zoom_en_osk => zoom_en_osk,
-      zoom_en_always => zoom_en_always,
-      keyboard_at_top => keyboard_at_top,
-      alternate_keyboard => alternate_keyboard,
+      visual_keyboard_enable => visual_keyboard_enable_p,
+      osk_debug_display => osk_debug_display_p,
+      zoom_en_osk => zoom_en_osk_p,
+      zoom_en_always => zoom_en_always_p,
+      keyboard_at_top => keyboard_at_top_p,
+      alternate_keyboard => alternate_keyboard_p,
       instant_at_top => '0',
 
       -- Current position of the visual keyboard
       osk_ystart => osk_ystart,
 
       -- Touch screen input status
-      key1 => osk_key1,
-      key2 => osk_key2,
-      key3 => osk_key3,
-      key4 => osk_key4,
-      touch1_valid => osk_touch1_valid,
-      touch1_x => osk_touch1_x,
-      touch1_y => osk_touch1_y,
+      key1 => osk_key1_p,
+      key2 => osk_key2_p,
+      key3 => osk_key3_p,
+      key4 => osk_key4_p,
+      touch1_valid => osk_touch1_valid_p,
+      touch1_x => osk_touch1_x_p,
+      touch1_y => osk_touch1_y_p,
       touch1_key => osk_touch1_key_driver,
-      touch2_valid => osk_touch2_valid,
-      touch2_x => osk_touch2_x,
-      touch2_y => osk_touch2_y,
+      touch2_valid => osk_touch2_valid_p,
+      touch2_x => osk_touch2_x_p,
+      touch2_y => osk_touch2_y_p,
       touch2_key => osk_touch2_key_driver,
 
       -- Access to the BRAM with the matrix characters etc for drawing
@@ -1621,9 +1743,14 @@ begin
 
 
 
+  cpu_fast <= cpu_fast_i;
+
   mouse0: entity work.mouse_input
+    generic map ( amiga_timeout => integer(250000000.0 * real(cpu_frequency) / 40500000.0),
+                  amiga_timeout_fast => integer(250000000.0 * real(CPU_HZ_FAST) / 40500000.0) )
     port map (
       clk => cpuclock,
+      cpu_fast => cpu_fast_i,
 
       phi_in_ntsc => phi_1mhz_ntsc,
 
@@ -1679,6 +1806,7 @@ begin
   iomapper0: entity work.iomapper
     generic map ( target => target,
                   cpu_frequency => cpu_frequency,
+                  cpu_frequency_fast => CPU_HZ_FAST,
                   num_eth_rx_buffers => num_eth_rx_buffers
 )
     port map (
@@ -1698,7 +1826,7 @@ begin
       hyper_trap_f011_read => hyper_trap_f011_read,
       hyper_trap_f011_write => hyper_trap_f011_write,
       hyper_trap_count => hyper_trap_count,
-      viciv_frame_indicate => viciv_frame_indicate,
+      viciv_frame_indicate => viciv_frame_indicate_c,
       cpu_hypervisor_mode => cpu_hypervisor_mode,
       speed_gate => speed_gate,
       speed_gate_enable => speed_gate_enable,
@@ -1812,6 +1940,8 @@ begin
       hyppo_address => hyppo_address,
       xctl_out => xctl, xctl2_out => xctl2,
       kbd_valid => kbd_valid,
+      turbo_in => cpu_turbo,
+      cpu_fast => cpu_fast_i,
       xobj_out => xobj, col_budget_out => col_budget,
       diag_sel_out => rrb_diag_sel,
       diag_clr_out => rrb_diag_clr,
@@ -2071,8 +2201,16 @@ begin
   -----------------------------------------------------------------------------
   -- UART interface for monitor debugging and loading data
   -----------------------------------------------------------------------------
-  monitor0 : uart_monitor port map (
+  -- monitor UART after reset: cpu_frequency / 2 MHz clocks per bit (40.5 MHz: 20 = 2.025 Mbaud, as
+  -- before; 54 MHz: 27 = 2.000 Mbaud), matched by rk_bridge BIT_CLKS in the K325T top
+  monitor0 : uart_monitor
+    generic map ( BIT_DIV_RESET => cpu_frequency / 2000000 - 1,
+                  BIT_DIV_FAST => CPU_HZ_FAST / 2000000 - 1 )
+    port map (
     reset => reset_combined,
+    fast => cpu_fast_i,
+    pause_tx => clksw_pending,
+    uart_idle => mon_uart_idle,
     reset_out => reset_monitor_drive,
 
     monitor_hyper_trap => monitor_hyper_trap,

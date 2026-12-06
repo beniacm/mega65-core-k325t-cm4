@@ -59,6 +59,11 @@ entity viciv is
     colour_ram_64k : boolean := false;
     -- K325T RRB list mode v3: object table depth (snapshot, 4 RAMB36 at 1024, 2 at 512)
     rrb_nobj : integer := 1024;
+    -- K325T: pixel-clock copies of CPU-written configuration registers for the pixel-domain
+    -- logic (cfgpx below), so no CPU -> pixel path needs to fit between close clock edges
+    -- (a CPU clock that is not 1/2 of the pixel clock, e.g. 54 MHz against 81 MHz).
+    -- false = the registers are used directly, as before.
+    cfg_px_sync : boolean := false;
     hyper_installed : boolean := false
     );
   Port (
@@ -260,6 +265,8 @@ architecture Behavioral of viciv is
   signal viciv_bitplane_chargen_on : std_logic := '0';
 
   signal reg_xcounter_delay : integer range 0 to 31 := 4;
+  signal reg_xcounter_delay_px : integer range 0 to 31 := 4;  -- cfg_px_sync copy
+  signal reg_xcounter_delay_p  : integer range 0 to 31 := 4;
   signal xcounter_pipeline_delayed : integer := 0;
   signal external_pixel_strobe_log : std_logic_vector(31 downto 0) := (others => '0');
   signal sprite_h640_delayed : std_logic := '0';
@@ -343,6 +350,8 @@ architecture Behavioral of viciv is
   signal chargen_x_scale : unsigned(7 downto 0) := to_unsigned(120,8);
   signal sprite_first_x : unsigned(13 downto 0) := to_unsigned(31,14);
   signal sprite_y_adjust : unsigned(7 downto 0) := to_unsigned(0,8);
+  signal sprite_y_adjust_px : unsigned(7 downto 0) := to_unsigned(0,8);  -- cfg_px_sync copy
+  signal sprite_y_adjust_p  : unsigned(7 downto 0) := to_unsigned(0,8);
   signal sprite_x_counting : std_logic := '0';
   signal sprite_x_scale_toggle : std_logic := '0';
   -- Each character pixel will be (n+1) pixels high
@@ -546,18 +555,31 @@ architecture Behavioral of viciv is
   signal paint_ramdata : unsigned(7 downto 0) := to_unsigned(0,8);
 
   signal horizontal_filter : std_logic := '1';
+  signal horizontal_filter_px : std_logic := '1';  -- cfg_px_sync copy
+  signal horizontal_filter_p  : std_logic := '1';
   signal pal_simulate : std_logic := '0';
   signal shadow_mask_enable : std_logic := '0';
+  signal shadow_mask_enable_px : std_logic := '0';  -- cfg_px_sync copy
+  signal shadow_mask_enable_p  : std_logic := '0';
   signal upscale_enable_int : std_logic := '0';
   signal bold_is_alt : std_logic := '0';
   signal rrb_wraparound_allowed : std_logic := '1';
+  signal rrb_wraparound_allowed_px : std_logic := '1';  -- cfg_px_sync copy
+  signal rrb_wraparound_allowed_p  : std_logic := '1';
   signal rrb_overtime_allowed : std_logic := '1';
 
   signal debug_x : unsigned(13 downto 0) := "11111111111110";
+  signal debug_x_px : unsigned(13 downto 0) := "11111111111110";  -- cfg_px_sync copy
+  signal debug_x_p  : unsigned(13 downto 0) := "11111111111110";
   signal debug_y : unsigned(11 downto 0) := "111111111110";
+  signal debug_y_px : unsigned(11 downto 0) := "111111111110";  -- cfg_px_sync copy
+  signal debug_y_p  : unsigned(11 downto 0) := "111111111110";
   signal debug_pixel_red : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_pixel_green : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_pixel_blue : unsigned(7 downto 0) := to_unsigned(0,8);
+  -- cfg_px_sync (K325T): the CPU reads the debug pixel (pixel clock) through a cpuclock copy
+  signal debug_pixel_red_c, debug_pixel_green_c, debug_pixel_blue_c : unsigned(7 downto 0) := to_unsigned(0,8);
+  signal debug_pixel_red_r, debug_pixel_green_r, debug_pixel_blue_r : unsigned(7 downto 0) := to_unsigned(0,8);
   signal debug_channel_select : std_logic_vector(1 downto 0) := "00";
   signal debug_screen_ram_buffer_address : unsigned(9 downto 0) := to_unsigned(0,10);
   signal debug_raster_buffer_read_address : unsigned(7 downto 0) := to_unsigned(0,8);
@@ -623,6 +645,8 @@ architecture Behavioral of viciv is
                                                                                   --auto-calculated signal
   -- Charset is 16bit (2 bytes per char) when this mode is enabled.
   signal sixteenbit_charset : std_logic := '1';
+  signal sixteenbit_charset_px : std_logic := '1';  -- cfg_px_sync copy
+  signal sixteenbit_charset_p  : std_logic := '1';
   -- Characters >255 are full-colour blocks when enabled.
   signal fullcolour_extendedchars : std_logic := '1';
   -- Characters <256 are full-colour blocks when enabled
@@ -633,12 +657,18 @@ architecture Behavioral of viciv is
   -- VIC-II style Mode control bits (correspond to bits in $D016 etc)
   -- -- Text/graphics mode select
   signal text_mode : std_logic := '1';
+  signal text_mode_px : std_logic := '1';  -- cfg_px_sync copy
+  signal text_mode_p  : std_logic := '1';
   -- -- Basic multicolour mode bit
   signal multicolour_mode : std_logic := '0';
+  signal multicolour_mode_px : std_logic := '0';  -- cfg_px_sync copy
+  signal multicolour_mode_p  : std_logic := '0';
   -- -- Enable 256 colours in multicolour text mode
   signal fullcolour_mcm : std_logic := '0';
   -- -- Extended background colour mode (reduces charset to 64 entries)
   signal extended_background_mode : std_logic := '0';
+  signal extended_background_mode_px : std_logic := '0';  -- cfg_px_sync copy
+  signal extended_background_mode_p  : std_logic := '0';
 
   -- Border dimensions
   -- DEBUG: No top or left borders on power up to make ghdl simulation of frame
@@ -666,11 +696,19 @@ architecture Behavioral of viciv is
 
   -- VIC-III bitplane registers
   signal bitplane_mode : std_logic := '0';
+  signal bitplane_mode_px : std_logic := '0';  -- cfg_px_sync copy
+  signal bitplane_mode_p  : std_logic := '0';
   signal bitplane_enables : std_logic_vector(7 downto 0) := "00000000";
+  signal bitplane_enables_px : std_logic_vector(7 downto 0) := "00000000";  -- cfg_px_sync copy
+  signal bitplane_enables_p  : std_logic_vector(7 downto 0) := "00000000";
   signal bitplane_complements : std_logic_vector(7 downto 0) := "00000000";
   signal bitplane_sixteen_colour_mode_flags : std_logic_vector(7 downto 0) := "00000000";
   signal bitplanes_x_start : unsigned(7 downto 0) := to_unsigned(0,8);
+  signal bitplanes_x_start_px : unsigned(7 downto 0) := to_unsigned(0,8);  -- cfg_px_sync copy
+  signal bitplanes_x_start_p  : unsigned(7 downto 0) := to_unsigned(0,8);
   signal bitplanes_y_start : unsigned(7 downto 0) := to_unsigned(0,8);
+  signal bitplanes_y_start_px : unsigned(7 downto 0) := to_unsigned(0,8);  -- cfg_px_sync copy
+  signal bitplanes_y_start_p  : unsigned(7 downto 0) := to_unsigned(0,8);
   signal bitplanes_x_start_drive : unsigned(7 downto 0) := to_unsigned(0,8);
   signal bitplanes_y_start_drive : unsigned(7 downto 0) := to_unsigned(0,8);
   signal dat_x : unsigned(6 downto 0) := to_unsigned(0,7);
@@ -682,12 +720,20 @@ architecture Behavioral of viciv is
   -- Extended sprite features
   signal sprite_extended_height_enables : std_logic_vector(7 downto 0) := "00000000";
   signal sprite_extended_height_size : unsigned(7 downto 0) := to_unsigned(21,8);
+  signal sprite_extended_height_size_px : unsigned(7 downto 0) := to_unsigned(21,8);  -- cfg_px_sync copy
+  signal sprite_extended_height_size_p  : unsigned(7 downto 0) := to_unsigned(21,8);
   signal sprite_extended_width_enables : std_logic_vector(7 downto 0) := "00000000";
+  signal sprite_extended_width_enables_px : std_logic_vector(7 downto 0) := "00000000";  -- cfg_px_sync copy
+  signal sprite_extended_width_enables_p  : std_logic_vector(7 downto 0) := "00000000";
   signal sprite_horizontal_tile_enables : std_logic_vector(7 downto 0) := "00000000";
   signal sprite_bitplane_enables : std_logic_vector(7 downto 0) := "00000000";
+  signal sprite_bitplane_enables_px : std_logic_vector(7 downto 0) := "00000000";  -- cfg_px_sync copy
+  signal sprite_bitplane_enables_p  : std_logic_vector(7 downto 0) := "00000000";
   signal sprite_alpha_blend_enables : std_logic_vector(7 downto 0) := "00000000";
   signal sprite_alpha_blend_value : unsigned(7 downto 0) := x"80";
   signal sprite_sixteen_colour_enables : std_logic_vector(7 downto 0) := "00000000";
+  signal sprite_sixteen_colour_enables_px : std_logic_vector(7 downto 0) := "00000000";  -- cfg_px_sync copy
+  signal sprite_sixteen_colour_enables_p  : std_logic_vector(7 downto 0) := "00000000";
 
   -- VIC-II sprites are in a separate module as a chain.  To avoid the need to
   -- route to all sprites from the main VIC-IV section, they are arranged as a
@@ -824,8 +870,12 @@ architecture Behavioral of viciv is
   -- worst case we can need >32KB of it.  Must correspond to a ChipRAM address,
   -- so the MSBs are irrelevant.
   signal colour_ram_base : unsigned(15 downto 0) := x"0000";
+  signal colour_ram_base_px : unsigned(15 downto 0) := x"0000";  -- cfg_px_sync copy
+  signal colour_ram_base_p  : unsigned(15 downto 0) := x"0000";
   -- Screen RAM offset ( @ $1000 on boot for debug purposes)
   signal screen_ram_base : unsigned(27 downto 0) := x"0000400";
+  signal screen_ram_base_px : unsigned(27 downto 0) := x"0000400";  -- cfg_px_sync copy
+  signal screen_ram_base_p  : unsigned(27 downto 0) := x"0000400";
   -- Pointer to the VIC-II compatibility sprite source vector, usually
   -- screen+$3F8 in 40 column mode, or +$7F8 in VIC-III 80 column mode
   signal vicii_sprite_pointer_address : unsigned(27 downto 0) := x"00013F8";
@@ -834,6 +884,8 @@ architecture Behavioral of viciv is
   -- Size of character set depends on resolution of characters, and whether
   -- full-colour characters are enabled.
   signal character_set_address : unsigned(27 downto 0) := x"0000000";
+  signal character_set_address_px : unsigned(27 downto 0) := x"0000000";  -- cfg_px_sync copy
+  signal character_set_address_p  : unsigned(27 downto 0) := x"0000000";
   signal character_data_from_rom : std_logic := '1';
   -----------------------------------------------------------------------------
 
@@ -859,6 +911,8 @@ architecture Behavioral of viciv is
   -- by multiplexing between normal and shifted charset
   signal charrow_repeated : std_logic := '0';
   signal reg_char_y16 : std_logic := '0';
+  signal reg_char_y16_px : std_logic := '0';  -- cfg_px_sync copy
+  signal reg_char_y16_p  : std_logic := '0';
 
   -- Common bitmap and character drawing info
   signal glyph_data_address : unsigned(19 downto 0) := to_unsigned(0,20);
@@ -959,8 +1013,14 @@ architecture Behavioral of viciv is
   signal reg_palrom : std_logic := '0';
 
   signal reg_h640 : std_logic := '0';
+  signal reg_h640_px : std_logic := '0';  -- cfg_px_sync copy
+  signal reg_h640_p  : std_logic := '0';
   signal reg_h1280 : std_logic := '0';
+  signal reg_h1280_px : std_logic := '0';  -- cfg_px_sync copy
+  signal reg_h1280_p  : std_logic := '0';
   signal reg_v400 : std_logic := '0';
+  signal reg_v400_px : std_logic := '0';  -- cfg_px_sync copy
+  signal reg_v400_p  : std_logic := '0';
   signal reg_mono : std_logic := '0';
   signal reg_interlace : std_logic := '0';
   signal sprite_h640 : std_logic := '1';
@@ -1123,6 +1183,8 @@ architecture Behavioral of viciv is
 
   signal no_raster_buffer_delay : std_logic := '1';
   signal raster_buffer_double_line : std_logic := '0';
+  signal raster_buffer_double_line_px : std_logic := '0';  -- cfg_px_sync copy
+  signal raster_buffer_double_line_p  : std_logic := '0';
 
   -- Colour RAM access for video controller
   signal colourramaddress : unsigned(15 downto 0) := to_unsigned(0,15+1);
@@ -1324,6 +1386,8 @@ architecture Behavioral of viciv is
   signal fe_listwait, fe_listrun, fe_eoc, fe_dispatch, fe_reads, fe_wait0 : std_logic;   -- frontend
 
   signal reg_alpha_delay : unsigned(3 downto 0) := x"1";
+  signal reg_alpha_delay_px : unsigned(3 downto 0) := x"1";  -- cfg_px_sync copy
+  signal reg_alpha_delay_p  : unsigned(3 downto 0) := x"1";
 
   signal is_fetch_start : std_logic := '0';
   signal last_was_fetch_start : std_logic := '0';
@@ -1347,6 +1411,8 @@ architecture Behavioral of viciv is
   signal hyper_data_counter : unsigned(31 downto 0) := to_unsigned(0,32);
 
   signal sprite_continuous_pointer_monitoring : std_logic := '1';
+  signal sprite_continuous_pointer_monitoring_px : std_logic := '1';  -- cfg_px_sync copy
+  signal sprite_continuous_pointer_monitoring_p  : std_logic := '1';
 
   -- Set to 0 to disable bug compatibility D016 positioning
   signal prev_hw_errata_level : unsigned(7 downto 0) := to_unsigned(0,8);
@@ -1561,7 +1627,7 @@ begin
               alpha_strm(9 downto 2) => std_logic_vector(alpha_blend_alpha(7 downto 0)),
               alpha_strm(1 downto 0) => "00",
 
-              alpha_delay => reg_alpha_delay,
+              alpha_delay => reg_alpha_delay_p,
 
               r_blnd => composited_red,
               g_blnd => composited_green,
@@ -1571,7 +1637,7 @@ begin
   pal_sim0: entity work.pal_simulation
     port map(
       clock => pixelclock,
-      shadow_mask_enable => shadow_mask_enable,
+      shadow_mask_enable => shadow_mask_enable_p,
       red_in => vga_palin_red,
       green_in => vga_palin_green,
       blue_in => vga_palin_blue,
@@ -1584,6 +1650,7 @@ begin
 
 
   vicii_sprites0: entity work.vicii_sprites
+    generic map (cfg_px_sync => cfg_px_sync)
     port map (pixelclock => pixelclock,
               cpuclock => cpuclock,
 
@@ -1591,8 +1658,8 @@ begin
               sprite_v400s => sprite_v400s_delayed,
               bitplane_h640 => reg_h640_delayed,
               bitplane_h1280 => reg_h1280_delayed,
-              bitplane_mode_in => bitplane_mode,
-              bitplane_enables_in => bitplane_enables,
+              bitplane_mode_in => bitplane_mode_p,
+              bitplane_enables_in => bitplane_enables_p,
               bitplane_complements_in => bitplane_complements,
               bitplanes_y_start => bitplanes_y_start_drive,
               bitplanes_x_start => bitplanes_x_start_drive,
@@ -1605,11 +1672,11 @@ begin
               sprite_data_in => sprite_data_byte,
 
               sprite_horizontal_tile_enables => sprite_horizontal_tile_enables,
-              sprite_bitplane_enables => sprite_bitplane_enables,
-              sprite_extended_width_enables => sprite_extended_width_enables,
+              sprite_bitplane_enables => sprite_bitplane_enables_p,
+              sprite_extended_width_enables => sprite_extended_width_enables_p,
               sprite_extended_height_enables => sprite_extended_height_enables,
-              sprite_extended_height_size => sprite_extended_height_size,
-              sprite_sixteen_colour_enables => sprite_sixteen_colour_enables,
+              sprite_extended_height_size => sprite_extended_height_size_p,
+              sprite_sixteen_colour_enables => sprite_sixteen_colour_enables_p,
 
               sprite_number_for_data_in => sprite_number_for_data_tx,
               sprite_data_offset_out => sprite_data_offset_rx,
@@ -1622,7 +1689,7 @@ begin
               -- VIC-II sprites care only about VIC-II coordinates
               -- XXX 40 and 80 column displays should have the same aspect
               -- ratio for this to really work.
-              pipeline_delay => reg_xcounter_delay,
+              pipeline_delay => reg_xcounter_delay_p,
               x320_in => to_xposition(vicii_xcounter_320),
               x640_in => to_xposition(vicii_xcounter_640),
               -- x1280 mode is deprecated
@@ -1703,8 +1770,8 @@ begin
           sprite_y_adjust,reg_alpha_delay,sprite_alpha_blend_value,sprite_alpha_blend_enables,
           sprite_v400s,sprite_v400_msbs,sprite_v400_super_msbs,vicii_raster_compare,
           sprite_continuous_pointer_monitoring,display_row_count,bitplane_bank_select,
-          hypervisor_mode,debug_channel_select,hyper_data_counter,debug_pixel_red,
-          debug_pixel_green,debug_pixel_blue,debug_x,debug_y,bug_compat_mode,
+          hypervisor_mode,debug_channel_select,hyper_data_counter,debug_pixel_red_r,
+          debug_pixel_green_r,debug_pixel_blue_r,debug_x,debug_y,bug_compat_mode,
           reg_mono,upscale_enable_int,enable_raster_delay,reg_char_y16
           ) is
     variable bitplane_number : integer;
@@ -1922,8 +1989,8 @@ begin
 
     chargen_x_scale_drive <= chargen_x_scale;
 
-    bitplanes_x_start_drive <= bitplanes_x_start;
-    bitplanes_y_start_drive <= bitplanes_y_start;
+    bitplanes_x_start_drive <= bitplanes_x_start_p;
+    bitplanes_y_start_drive <= bitplanes_y_start_p;
 
     -- Calculate DAT bitplane offset
     -- XXX currently ignores V400 mode
@@ -2380,10 +2447,10 @@ begin
           if hypervisor_mode='0' then
             case debug_channel_select is
               when "00" => fastio_rdata <= std_logic_vector(hyper_data_counter(7 downto 0));
-              when "01" => fastio_rdata <= std_logic_vector(debug_pixel_red);
-              when "10" => fastio_rdata <= std_logic_vector(debug_pixel_green);
-              when "11" => fastio_rdata <= std_logic_vector(debug_pixel_blue);
-              when others => fastio_rdata <= std_logic_vector(debug_pixel_blue);
+              when "01" => fastio_rdata <= std_logic_vector(debug_pixel_red_r);
+              when "10" => fastio_rdata <= std_logic_vector(debug_pixel_green_r);
+              when "11" => fastio_rdata <= std_logic_vector(debug_pixel_blue_r);
+              when others => fastio_rdata <= std_logic_vector(debug_pixel_blue_r);
             end case;
           else
             -- In hypervisor mode, allow read-back of the debug crosshair positions
@@ -3350,7 +3417,7 @@ begin
 
   end process;
 
-  process(pixelclock,all_pause,reg_h640,ramaddress,this_screen_row_fetch_address,glyph_full_colour,
+  process(pixelclock,all_pause,reg_h640_p,ramaddress,this_screen_row_fetch_address,glyph_full_colour,
           inborder,inborder_drive,inborder_drive2) is
     variable indisplay : std_logic := '0';
     variable card_bg_colour : unsigned(7 downto 0) := (others => '0');
@@ -3430,7 +3497,7 @@ begin
         if n_4bit = '1' then dsh_mask <= colourramdata; else dsh_mask <= (others => '1'); end if;
       end if;
       n_bold_and_reverse <= colourramdata(5) and colourramdata(6);
-      if multicolour_mode='1' then
+      if multicolour_mode_p='1' then
         n_colour_drive(7 downto 4) <= colourramdata(7 downto 4);
       else
         if viciii_extended_attributes='1' then
@@ -3473,10 +3540,10 @@ begin
       fs_now := is_fetch_start = '1' and last_was_fetch_start = '0';
       t_disp_fcm := false; t_disp_mono := false;
       fds := fp_dec;
-      fast_ok := rb_fast_s(1) = '1' and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed = '1');
+      fast_ok := rb_fast_s(1) = '1' and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed_p = '1');
       -- K325T step 7: four pixels per cycle (XCTL2 bit 0 with XCTL bits 4 and 7)
       qd := quad_s(1) = '1' and rb_fast_s(1) = '1' and fp_s(1) = '1';
-      quad_ok := qd and (raster_buffer_write_address(9 downto 0) <= 1018 or rrb_wraparound_allowed = '1');
+      quad_ok := qd and (raster_buffer_write_address(9 downto 0) <= 1018 or rrb_wraparound_allowed_p = '1');
       case paint_fsm_state is
         when PaintFullColourPixels | Paint4bitColourPixels =>
           p_last := (fast_ok and paint_bits_remaining = 1) or (not fast_ok and paint_bits_remaining = 0)
@@ -3504,13 +3571,13 @@ begin
 
       -- Capture pixel at prescribed position to support automated testing
       -- and display red cross-hairs
-      if xcounter=debug_x xor ycounter=debug_y then
+      if xcounter=debug_x_p xor ycounter=debug_y_p then
         -- Draw cross-hairs at debug coordinates
         vgared <= x"FF";
         vgagreen <= x"00";
         vgablue <= x"00";
       end if;
-      if (xcounter=debug_x) and (ycounter=debug_y) then
+      if (xcounter=debug_x_p) and (ycounter=debug_y_p) then
         debug_pixel_red <= vgared_driver;
         debug_pixel_green <= vgagreen_driver;
         debug_pixel_blue <= vgablue_driver;
@@ -3633,7 +3700,7 @@ begin
       -- for pipeline depth
       external_pixel_strobe_log(0) <= external_pixel_strobe_in;
       external_pixel_strobe_log(31 downto 1) <= external_pixel_strobe_log(30 downto 0);
-      if external_frame_x_zero_latched='0' and external_pixel_strobe_log(reg_xcounter_delay)='1' then
+      if external_frame_x_zero_latched='0' and external_pixel_strobe_log(reg_xcounter_delay_p)='1' then
         report "PIXEL xcounter_pipeline_delayed increased";
         xcounter_pipeline_delayed <= xcounter_pipeline_delayed + 1;
       elsif external_frame_x_zero_latched='1' then
@@ -3690,9 +3757,9 @@ begin
         vicii_ycounter_scale <= vicii_ycounter_scale_minus_zero;
         report "LEGACY vicii_ycounter_scale = " & integer'image(safe_to_integer(vicii_ycounter_scale))
           & ", vicii_ycounter_max_phase = " & integer'image(safe_to_integer(vicii_ycounter_max_phase))
-          & ", text_mode=" & std_logic'image(text_mode)
-          & ", screen_ram_base=$" & to_hstring(screen_ram_base)
-          & ", character_set_base=$" & to_hstring(character_set_address)
+          & ", text_mode_p=" & std_logic'image(text_mode_p)
+          & ", screen_ram_base_p=$" & to_hstring(screen_ram_base_p)
+          & ", character_set_base=$" & to_hstring(character_set_address_p)
           & ", screen_ram_buffer_read_address=" & integer'image(safe_to_integer(screen_ram_buffer_read_address))
           & ", first_card_of_row=" & integer'image(safe_to_integer(first_card_of_row))
           & ", chargen_y=" & integer'image(safe_to_integer(chargen_y))
@@ -3770,10 +3837,10 @@ begin
 
             if vicii_ycounter_max_phase = 0 then
               -- Calculate raster number for sprites.
-              if vicii_ycounter = (safe_to_integer(vicii_max_raster) + 2 - safe_to_integer(sprite_y_adjust)) then
+              if vicii_ycounter = (safe_to_integer(vicii_max_raster) + 2 - safe_to_integer(sprite_y_adjust_p)) then
                 vicii_sprite_ycounter <= to_unsigned(0,9);
               else
-                vicii_sprite_ycounter <= vicii_ycounter_continuous - 2  + safe_to_integer(sprite_y_adjust);
+                vicii_sprite_ycounter <= vicii_ycounter_continuous - 2  + safe_to_integer(sprite_y_adjust_p);
               end if;
             end if;
 
@@ -3794,10 +3861,10 @@ begin
             -- The -2 is an adjustment factor to make the sprites line up correctly
             -- on the screen.
             -- This is done on an "off" line, so that the sprites line up properly
-            if vicii_ycounter = (safe_to_integer(vicii_max_raster) + 2 - safe_to_integer(sprite_y_adjust)) then
+            if vicii_ycounter = (safe_to_integer(vicii_max_raster) + 2 - safe_to_integer(sprite_y_adjust_p)) then
               vicii_sprite_ycounter <= to_unsigned(0,9);
             else
-              vicii_sprite_ycounter <= vicii_ycounter_continuous - 2 + safe_to_integer(sprite_y_adjust);
+              vicii_sprite_ycounter <= vicii_ycounter_continuous - 2 + safe_to_integer(sprite_y_adjust_p);
             end if;
 
           end if;
@@ -3835,12 +3902,12 @@ begin
         displayy_p2 <= to_unsigned(2,12);
         -- K325T list mode lead: on or off for the whole frame (NORRDEL = 0 already double
         -- buffers; DBLRR fetches every other line only: both keep their own timing)
-        rl_shift <= (rl_en_s(1) or rv2_s(1)) and no_raster_buffer_delay and not raster_buffer_double_line;
-        rl_shift2 <= (rl_en_s(1) or rv2_s(1)) and no_raster_buffer_delay and raster_buffer_double_line;
+        rl_shift <= (rl_en_s(1) or rv2_s(1)) and no_raster_buffer_delay and not raster_buffer_double_line_p;
+        rl_shift2 <= (rl_en_s(1) or rv2_s(1)) and no_raster_buffer_delay and raster_buffer_double_line_p;
         displayline0 <= '1';
         indisplay := '0';
         report "clearing indisplay because xcounter=0" severity note;
-        screen_row_address <= screen_ram_base(19 downto 0);
+        screen_row_address <= screen_ram_base_p(19 downto 0);
         display_row_number <= to_unsigned(0,8);
 
         -- Reset VIC-II raster counter to first raster for top of frame
@@ -3893,7 +3960,7 @@ begin
       -- Work out where in the current character we seem to be
       -- (and allowing for smooth scrolling etc during drawing of the frame)
       -- (K325T list mode lead: yf = displayy, or displayy + 1 with rl_shift)
-      if reg_v400='1' then
+      if reg_v400_p='1' then
         if y_chargen_start > yf then
           pixels_since_last_char <= "000";
         else
@@ -3912,7 +3979,7 @@ begin
 
       last_was_fetch_start <= is_fetch_start;
       is_fetch_start <= '0';
-      if raster_buffer_double_line='0' or ycounter(0)='0' then
+      if raster_buffer_double_line_p='0' or ycounter(0)='0' then
         if no_raster_buffer_delay='0' then
           if xcounter=(safe_to_integer(frame_h_front)+display_fetch_start) then
             is_fetch_start <= '1';
@@ -3972,9 +4039,9 @@ begin
 
         -- Work out colour ram address
         report "COLOURRAM: Setting colourramaddress via first_card_of_row."
-          & " text_mode=" & std_logic'image(text_mode)
-          & ", sixteenbit_charset=" & std_logic'image(sixteenbit_charset);
-        colourramaddress <= colour_ram_base + first_card_of_row;
+          & " text_mode_p=" & std_logic'image(text_mode_p)
+          & ", sixteenbit_charset_p=" & std_logic'image(sixteenbit_charset_p);
+        colourramaddress <= colour_ram_base_p + first_card_of_row;
         -- Work out the screen ram address.  We only need to re-fetch screen
         -- RAM if first_card_of_row is different to last time.
         prev_first_card_of_row <= first_card_of_row;
@@ -3984,15 +4051,15 @@ begin
 
         -- Delay application of screen_ram_base address changes by one raster line
         -- so match behaviour of VIC-II
-        if (text_mode='0') and (sixteenbit_charset='1') then
+        if (text_mode_p='0') and (sixteenbit_charset_p='1') then
           -- bitmap mode in sixteen bit char mode uses 2 screen RAM bytes per
           -- card, but not two bitmap bytes, so we have to increment double
           screen_row_current_address
-            <= to_unsigned(safe_to_integer(screen_ram_base(19 downto 0))
+            <= to_unsigned(safe_to_integer(screen_ram_base_p(19 downto 0))
                            + safe_to_integer(first_card_of_row) + safe_to_integer(first_card_of_row),20);
         else
           screen_row_current_address
-            <= to_unsigned(safe_to_integer(screen_ram_base(19 downto 0))
+            <= to_unsigned(safe_to_integer(screen_ram_base_p(19 downto 0))
                            + safe_to_integer(first_card_of_row),20);
         end if;
         card_of_row <= (others =>'0');
@@ -4057,13 +4124,13 @@ begin
           bump_screen_row_address <= '0';
 
           -- Compute the address for the screen row.
-          if (text_mode='0') and (sixteenbit_charset='1') then
+          if (text_mode_p='0') and (sixteenbit_charset_p='1') then
             -- 16bit charset mode + bitmap mode = 2 bytes screen memory per card,
             -- so that we can pick foreground and background colours from full
             -- 256-colour palette.
-            screen_row_address <= screen_ram_base(19 downto 0) + first_card_of_row;
+            screen_row_address <= screen_ram_base_p(19 downto 0) + first_card_of_row;
           else
-            screen_row_address <= screen_ram_base(19 downto 0) + first_card_of_row;
+            screen_row_address <= screen_ram_base_p(19 downto 0) + first_card_of_row;
           end if;
 
           if before_y_chargen_start='0' then
@@ -4238,7 +4305,7 @@ begin
       viciv_outofframe <= (not indisplay_t3);
 
 --      if indisplay_t3='1' then
-      if inborder='1' or (bitplane_mode='1' and viciv_bitplane_chargen_on='0') then
+      if inborder='1' or (bitplane_mode_p='1' and viciv_bitplane_chargen_on='0') then
         pixel_colour <= border_colour;
         pixel_alpha <= x"FF";
         report "VICIV: Drawing border" severity note;
@@ -4305,7 +4372,7 @@ begin
       -- The 2nd drive stage is driven by the cpuclock. Search for _drive2 to
       -- find it.
 
-      if xcounter=debug_x and ycounter=debug_y then
+      if xcounter=debug_x_p and ycounter=debug_y_p then
         debug_cycles_to_next_card <= cycles_to_next_card;
         debug_chargen_active <= chargen_active;
         debug_chargen_active_soon <= chargen_active_soon;
@@ -4492,7 +4559,7 @@ begin
                                        +safe_to_integer(vga_buffer3_blue)
                                        +safe_to_integer(vga_buffer2_blue),10);
 
-      if horizontal_filter='0' or reg_h1280='1' then
+      if horizontal_filter_p='0' or reg_h1280_p='1' then
         vga_palin_red <= vga_buffer3_red;
         vga_palin_green <= vga_buffer3_green;
         vga_palin_blue <= vga_buffer3_blue;
@@ -4502,7 +4569,7 @@ begin
         vga_palin_blue <= vga_filtered_blue(9 downto 2);
       end if;
 
-      if pal_simulate='1' and reg_h1280 = '0' and (reg_v400 = '0' or (reg_v400 = '1' and raster_buffer_double_line = '1')) then
+      if pal_simulate='1' and reg_h1280_p = '0' and (reg_v400_p = '0' or (reg_v400_p = '1' and raster_buffer_double_line_p = '1')) then
         vga_out_red <= vga_palout_red;
         vga_out_green <= vga_palout_green;
         vga_out_blue <= vga_palout_blue;
@@ -4651,19 +4718,19 @@ begin
       -- Pre-calculate some expressions to flatten logic in critical path
       -- Note we use prev_first_card_of_row, so that we don't show the last pixel
       -- row from the next char card row down the screen.
-      if reg_h640='1' then
+      if reg_h640_p='1' then
         bitmap_glyph_data_address
-          <= (character_set_address(19 downto 14)&"00000000000000")
+          <= (character_set_address_p(19 downto 14)&"00000000000000")
           + (safe_to_integer(screen_ram_buffer_read_address)+safe_to_integer(prev_first_card_of_row))*8+safe_to_integer(chargen_y_hold);
       else
         bitmap_glyph_data_address
-          <= (character_set_address(19 downto 13)&"0000000000000")
+          <= (character_set_address_p(19 downto 13)&"0000000000000")
           + (safe_to_integer(screen_ram_buffer_read_address)+safe_to_integer(prev_first_card_of_row))*8+safe_to_integer(chargen_y_hold);
       end if;
       if xcounter = 0 then
         report "LEGACY: bitmap_glyph_data_address = $"
           & to_hstring(
-            to_unsigned(safe_to_integer(character_set_address(19 downto 13))*8192
+            to_unsigned(safe_to_integer(character_set_address_p(19 downto 13))*8192
                         + safe_to_integer(screen_ram_buffer_read_address)
                         +safe_to_integer(first_card_of_row)*8
                         +safe_to_integer(chargen_y_hold)
@@ -4681,7 +4748,7 @@ begin
                      render_activity <= "000";
         when FetchScreenRamLine =>
           -- Make sure that painting is not in progress
-          if bitplane_mode='1' then
+          if bitplane_mode_p='1' then
             paint_fsm_state <= Idle;
             raster_fetch_state <= EndOfCharGen;
           elsif paint_ready='1' then
@@ -4699,13 +4766,13 @@ begin
             character_number <= to_unsigned(1,11);
             end_of_row_16 <= '0'; end_of_row <= '0';
             report "COLOURRAM: Setting colourramaddress via first_card_of_row."
-              & " text_mode=" & std_logic'image(text_mode)
-              & ", sixteenbit_charset=" & std_logic'image(sixteenbit_charset);
-            colourramaddress <= to_unsigned(safe_to_integer(colour_ram_base) + safe_to_integer(first_card_of_row),16);
+              & " text_mode_p=" & std_logic'image(text_mode_p)
+              & ", sixteenbit_charset_p=" & std_logic'image(sixteenbit_charset_p);
+            colourramaddress <= to_unsigned(safe_to_integer(colour_ram_base_p) + safe_to_integer(first_card_of_row),16);
             -- K325T step 5: copy the row's colour bytes into cbuf while the row is fetched
-            if (rl_en_s(1) = '1' or rv2_s(1) = '1') and sixteenbit_charset = '1' then
+            if (rl_en_s(1) = '1' or rv2_s(1) = '1') and sixteenbit_charset_p = '1' then
               cc_act <= '1'; cc_idx <= (others => '0');
-              cc_addr <= to_unsigned(safe_to_integer(colour_ram_base) + safe_to_integer(first_card_of_row),16);
+              cc_addr <= to_unsigned(safe_to_integer(colour_ram_base_p) + safe_to_integer(first_card_of_row),16);
               cc_n <= display_row_width & '0';
             end if;
             -- K325T list mode: a new row, no LIST token seen yet
@@ -4727,7 +4794,7 @@ begin
             -- ordinary characte data.
             badlineprog_countdown <= 5;
 
-            report "BADLINE, colour_ram_base=$" & to_hstring(colour_ram_base) severity note;
+            report "BADLINE, colour_ram_base_p=$" & to_hstring(colour_ram_base_p) severity note;
 
             report "LEGACY: Badline fetch: "
               & "screen_row_current_address = $" & to_hstring(screen_row_current_address)
@@ -4742,7 +4809,7 @@ begin
           -- If it is, rewind, and redirect accordingly.
           -- Part of the challenge here is that the bytes here are delayed by
           -- several cycles, so we have to take that into account.
-          if sixteenbit_charset='1' then
+          if sixteenbit_charset_p='1' then
             if badlineprog_countdown = 0 then
               report "BADLINEPROG: last_token=$" & to_hstring(screen_line_last_token);
               if next_token_is_goto='1' then
@@ -4796,10 +4863,10 @@ begin
           end if;
 
           -- Work out if we need to fetch any more
-          if (sixteenbit_charset='1' and end_of_row_16='1')
-            or (sixteenbit_charset='0' and end_of_row='1') then
+          if (sixteenbit_charset_p='1' and end_of_row_16='1')
+            or (sixteenbit_charset_p='0' and end_of_row='1') then
             -- All done, move to actual row fetch
-            if (rl_en_s(1) = '1' or rv2_s(1) = '1') and sixteenbit_charset = '1' then
+            if (rl_en_s(1) = '1' or rv2_s(1) = '1') and sixteenbit_charset_p = '1' then
               raster_fetch_state <= ListWait;         -- K325T list mode
               list_wait <= 5;
             else
@@ -4906,7 +4973,7 @@ begin
 
           character_number <= (others => '0');
           card_of_row <= (others => '0');
-          if bitplane_mode='0' or viciv_bitplane_chargen_on='1' then
+          if bitplane_mode_p='0' or viciv_bitplane_chargen_on='1' then
             raster_fetch_state <= FetchNextCharacter;
             if not rd_ok(to_unsigned(0, 11), expanding, list_pos, exp_busy, exp_wpos) then
               raster_fetch_state <= FrontWait;    -- K325T step 5 (a row without own tokens)
@@ -4918,8 +4985,8 @@ begin
           -- screen buffer read address is 0 from the next cycle on)
           dsh_y <= 0; dsh_nve <= '0'; dsh_mask <= (others => '1');
           fp_line <= '0'; fp_dec <= DIdle; fp_goto_pend <= '0';
-          if fp_s(1) = '1' and rb_fast_s(1) = '1' and text_mode = '1' and sixteenbit_charset = '1'
-             and bitplane_mode = '0' and (glyphs_from_hyperram = '0' or not hyper_installed) then
+          if fp_s(1) = '1' and rb_fast_s(1) = '1' and text_mode_p = '1' and sixteenbit_charset_p = '1'
+             and bitplane_mode_p = '0' and (glyphs_from_hyperram = '0' or not hyper_installed) then
             fp_line <= '1'; fp_dec <= D0;
             raster_fetch_state <= TurboWait;
           end if;
@@ -4950,13 +5017,13 @@ begin
               & ", chargen_y_next = $" & to_hstring(chargen_y_next)
               ;
           end if;
-          if text_mode='1' then
+          if text_mode_p='1' then
             -- Read 8 or 16 bit screen RAM data for character number information
             -- (the address was put on the bus for us already).
             -- Handle extended background colour mode here if required.
             glyph_number(12 downto 8) <= "00000";
             glyph_number(5 downto 0) <= screen_ram_buffer_dout(5 downto 0);
-            if extended_background_mode='1' then
+            if extended_background_mode_p='1' then
               background_colour_select <= screen_ram_buffer_dout(7 downto 6);
             else
               background_colour_select <= "00";
@@ -4966,7 +5033,7 @@ begin
             -- Read 8 or 16 bits of colour information for bitmap modes.
             -- In 16 bit charset mode we allow 8 bits for fore and back-ground
             -- colours.
-            if sixteenbit_charset='1' then
+            if sixteenbit_charset_p='1' then
               bitmap_colour_foreground <= screen_ram_buffer_dout;
             else
               bitmap_colour_foreground <= x"0" & screen_ram_buffer_dout(7 downto 4);
@@ -4995,7 +5062,7 @@ begin
           screen_ram_is_ff <= '0';
           screen_ram_high_is_ff <= '0';
 
-          if sixteenbit_charset='1' then
+          if sixteenbit_charset_p='1' then
             if screen_ram_buffer_dout = x"ff" then
               screen_ram_is_ff <= '1';
             end if;
@@ -5003,7 +5070,7 @@ begin
           else
             -- 8 bit character set / colour info mode
             glyph_full_colour <= fullcolour_8bitchars;
-            if text_mode='1' then
+            if text_mode_p='1' then
               raster_fetch_state <= FetchTextCell;
             else
               raster_fetch_state <= FetchBitmapCell;
@@ -5025,13 +5092,13 @@ begin
           else
             glyph_full_colour <= fullcolour_extendedchars;
           end if;
-          if text_mode='1' then
+          if text_mode_p='1' then
             -- We only allow 8192 characters in extended mode.
             -- The spare bits are used to provide some (hopefully useful)
             -- extended attributes.
 
             -- FCM/NCM + CHARY16 causes interlacing of two consecutive glyphs #902
-            if reg_char_y16='1' and charrow_repeated='1' and ((fullcolour_extendedchars='1' and screen_ram_buffer_dout(4 downto 0) /= "00000") or fullcolour_8bitchars='1') and colourramdata(4)='0' then
+            if reg_char_y16_p='1' and charrow_repeated='1' and ((fullcolour_extendedchars='1' and screen_ram_buffer_dout(4 downto 0) /= "00000") or fullcolour_8bitchars='1') and colourramdata(4)='0' then
               glyph_number(7 downto 0) <= glyph_number(7 downto 0) + 1;
               if glyph_number(7 downto 0) = x"ff" then
                 glyph_number(12 downto 8) <= screen_ram_buffer_dout(4 downto 0) + 1;
@@ -5174,11 +5241,11 @@ begin
             -- Again, we take into account if we are flipping vertically.
             if glyph_flip_vertical='0' then
               glyph_data_address
-                <= character_set_address(19 downto 0)
+                <= character_set_address_p(19 downto 0)
                 + safe_to_integer(glyph_number)*8+safe_to_integer(chargen_y_hold);
             else
               glyph_data_address
-                <= character_set_address(19 downto 0)
+                <= character_set_address_p(19 downto 0)
                 + safe_to_integer(glyph_number)*8+7-safe_to_integer(chargen_y_hold);
             end if;
             -- Mark as possibly coming from ROM
@@ -5262,7 +5329,7 @@ begin
           glyph_bold_and_reverse <= colourramdata(5) and colourramdata(6);
 
           report "Reading high-byte of colour RAM (value $" & to_hstring(colourramdata)&")";
-          if multicolour_mode='1' then
+          if multicolour_mode_p='1' then
             -- Multicolour + full colour mode + 16-bit char mode = simple 256 colour foreground
             -- colour selection from 2nd byte of colour RAM data
             glyph_colour_drive(7 downto 4) <= colourramdata(7 downto 4);
@@ -5546,12 +5613,12 @@ begin
           if paint_ready='1'
              or (fp_line = '1' and p_last and glyph_goto = '0'
                  and (glyph_full_colour = '1'
-                      or (multicolour_mode = '0' and extended_background_mode = '0')))
+                      or (multicolour_mode_p = '0' and extended_background_mode_p = '0')))
              -- (4 px mode: a GOTOX -- and a full-colour or plain mono glyph -- as soon as the
              -- painter is in Idle, one cycle before paint_ready: its last write is out)
              or (qd and fp_line = '1' and paint_fsm_state = Idle
                  and (glyph_goto = '1' or glyph_full_colour = '1'
-                      or (multicolour_mode = '0' and extended_background_mode = '0'))) then
+                      or (multicolour_mode_p = '0' and extended_background_mode_p = '0'))) then
             paint_from_charrom <= character_data_from_rom;
             report "character rom address set to $" & to_hstring(glyph_data_address(11 downto 0)) severity note;
             -- Tell painter whether to flip horizontally or not.
@@ -5639,9 +5706,9 @@ begin
             else
               report "LEGACY: Dispatching normal due to glyph_full_colour = 0"
                 & ", paint_ready=" & std_logic'image(paint_ready);
-              if multicolour_mode='0' and extended_background_mode='0' then
+              if multicolour_mode_p='0' and extended_background_mode_p='0' then
                 -- Mono mode
-                if text_mode='1' then
+                if text_mode_p='1' then
                   paint_foreground <= glyph_colour;
                   paint_background <= screen_colour;
                 else
@@ -5649,11 +5716,11 @@ begin
                   paint_background <= bitmap_colour_background;
                 end if;
                 paint_fsm_state <= PaintMono;
-              elsif multicolour_mode='1' then
+              elsif multicolour_mode_p='1' then
                 -- Multicolour mode
                 paint_background <= screen_colour;
-                if text_mode='1' then
-                  if extended_background_mode='1' then
+                if text_mode_p='1' then
+                  if extended_background_mode_p='1' then
                     -- Illegal video mode that shows all black
                     paint_background <= x"00";
                     paint_mc1 <= x"00";
@@ -5674,7 +5741,7 @@ begin
                     paint_mc2 <= multi1_colour;
                   end if;
                 else
-                  if extended_background_mode='1' then
+                  if extended_background_mode_p='1' then
                     -- Illegal video mode that shows all black
                     paint_background <= x"00";
                     paint_mc1 <= x"00";
@@ -5686,7 +5753,7 @@ begin
                     paint_foreground <= glyph_colour;
                   end if;
                 end if;
-                if text_mode='1' and glyph_colour(3)='0' then
+                if text_mode_p='1' and glyph_colour(3)='0' then
                   -- Multi-colour text mode only applies to colours 8-15,
                   -- so draw this glyph in mono
                   paint_fsm_state <= PaintMono;
@@ -5694,9 +5761,9 @@ begin
                   -- Really do low-res multi-colour
                   paint_fsm_state <= PaintMultiColour;
                 end if;
-              elsif extended_background_mode='1' then
+              elsif extended_background_mode_p='1' then
                 -- ECM (extended colour mode)
-                if text_mode='1' then
+                if text_mode_p='1' then
                   paint_foreground <= glyph_colour;
                   case background_colour_select is
                     when "00" => paint_background <= screen_colour;
@@ -5759,7 +5826,7 @@ begin
           sprite_pointer_address(19 downto 17) <= "000";
 
           sprite_datavalid <= '0';
-          if sprite_fetch_sprite_number = 16 or (sprite_fetch_sprite_number = 8 and bitplane_mode = '0') then
+          if sprite_fetch_sprite_number = 16 or (sprite_fetch_sprite_number = 8 and bitplane_mode_p = '0') then
             -- Done fetching sprites
             raster_fetch_state <= Idle;
           elsif sprite_fetch_sprite_number < 8 then
@@ -5785,7 +5852,7 @@ begin
           else
             -- Fetch VIC-III bitplanes
             -- Bitplanes for odd raster lines
-            if (reg_h640='0' and reg_h1280='0') then
+            if (reg_h640_p='0' and reg_h1280_p='0') then
               if bitplane_sixteen_colour_mode_flags(sprite_fetch_sprite_number mod 8)='0'
               then
                 -- 320px, mono bitplane = 40 bytes for 320 pixels
@@ -5795,7 +5862,7 @@ begin
                 max_sprite_fetch_byte_number <= 159;
               end if;
             end if;
-            if (reg_h640='1' and reg_h1280='0') then
+            if (reg_h640_p='1' and reg_h1280_p='0') then
               if bitplane_sixteen_colour_mode_flags(sprite_fetch_sprite_number mod 8)='0'
               then
                 -- 640px, mono bitplane = 80 bytes for 640 pixels
@@ -5806,8 +5873,8 @@ begin
               end if;
             end if;
             -- Don't waste time fetching bitplanes that are disabled.
-            if (bitplane_enables(sprite_fetch_sprite_number mod 8)='0')
-              or (bitplane_mode='0') then
+            if (bitplane_enables_p(sprite_fetch_sprite_number mod 8)='0')
+              or (bitplane_mode_p='0') then
               max_sprite_fetch_byte_number <= 1;
             end if;
 
@@ -5821,7 +5888,7 @@ begin
             end if;
             -- Interlacing selects which of two bitplane address register
             -- fields to use
-            if (reg_v400='1') and (vicii_ycounter_v400(0)='0') then
+            if (reg_v400_p='1') and (vicii_ycounter_v400(0)='0') then
               -- Use odd scan set
               sprite_pointer_address(15 downto 13)
                 <= bitplane_addresses(sprite_fetch_sprite_number mod 8)
@@ -5835,7 +5902,7 @@ begin
             -- XXX: VIC-IV should allow setting of the lower bits of the bitplane
             -- address
             sprite_pointer_address(12 downto 0) <= (others => '0');
-            if bitplane_enables(sprite_fetch_sprite_number mod 8)='0' then
+            if bitplane_enables_p(sprite_fetch_sprite_number mod 8)='0' then
               -- Don't waste fetch cycles on bitplanes that are turned off
               sprite_fetch_byte_number <= 0;
               sprite_fetch_sprite_number <= sprite_fetch_sprite_number + 1;
@@ -5874,7 +5941,7 @@ begin
           if sprite_fetch_sprite_number < 8 then
             -- But only accept the new sprite data address at the start of
             -- display of a sprite
-            if sprite_continuous_pointer_monitoring='1' then
+            if sprite_continuous_pointer_monitoring_p='1' then
               sprite_data_address(16) <= '0';
               sprite_data_address(15) <= sprite_pointer_address(15);
               sprite_data_address(14) <= sprite_pointer_address(14);
@@ -5915,7 +5982,7 @@ begin
             --  sprite_data_address(15) <= sprite_pointer_address(15);
             --  sprite_data_address(14) <= sprite_pointer_address(14);
             --  sprite_data_address(13 downto 0) <= (ramdata_drive&"000000") + to_unsigned(sprite_data_offsets(sprite_fetch_sprite_number),14);
-            if (reg_h640='1' or reg_h1280='1') then
+            if (reg_h640_p='1' or reg_h1280_p='1') then
               sprite_data_address(19 downto 14) <= sprite_pointer_address(19 downto 14);
               sprite_data_address(13 downto 0) <= to_unsigned(sprite_data_offsets(sprite_fetch_sprite_number),14);
             else
@@ -5934,7 +6001,7 @@ begin
           -- XXX It would be nice to use bit 7 to indicate to source from
           -- colour RAM, but for now we just clip to the 1MB chip RAM range
           report "SPRITE: setting upper bits of sprite data address to $" & to_hstring(ramdata_drive);
-          if sprite_continuous_pointer_monitoring='1' then
+          if sprite_continuous_pointer_monitoring_p='1' then
             sprite_data_address <= (ramdata_drive(5 downto 0)&sprite_data_addresses(sprite_fetch_sprite_number)(13 downto 0))
                                    + to_unsigned(sprite_data_offsets(sprite_fetch_sprite_number),14);
           else
@@ -6015,7 +6082,7 @@ begin
           when D0 =>
             n_glyph_number(12 downto 8) <= "00000";
             n_glyph_number(5 downto 0) <= screen_ram_buffer_dout(5 downto 0);
-            if extended_background_mode='1' then
+            if extended_background_mode_p='1' then
               n_bg_select <= screen_ram_buffer_dout(7 downto 6);
             else
               n_bg_select <= "00";
@@ -6040,7 +6107,7 @@ begin
             else
               n_full_colour <= fullcolour_extendedchars;
             end if;
-            if reg_char_y16='1' and charrow_repeated='1' and ((fullcolour_extendedchars='1' and screen_ram_buffer_dout(4 downto 0) /= "00000") or fullcolour_8bitchars='1') and colourramdata(4)='0' then
+            if reg_char_y16_p='1' and charrow_repeated='1' and ((fullcolour_extendedchars='1' and screen_ram_buffer_dout(4 downto 0) /= "00000") or fullcolour_8bitchars='1') and colourramdata(4)='0' then
               n_glyph_number(7 downto 0) <= n_glyph_number(7 downto 0) + 1;
               if n_glyph_number(7 downto 0) = x"ff" then
                 n_glyph_number(12 downto 8) <= screen_ram_buffer_dout(4 downto 0) + 1;
@@ -6104,10 +6171,10 @@ begin
                 n_from_rom <= '0';
               else
                 if n_flip_v = '0' then
-                  dec_ga := character_set_address(19 downto 0)
+                  dec_ga := character_set_address_p(19 downto 0)
                     + safe_to_integer(n_glyph_number)*8+safe_to_integer(chargen_y_hold);
                 else
-                  dec_ga := character_set_address(19 downto 0)
+                  dec_ga := character_set_address_p(19 downto 0)
                     + safe_to_integer(n_glyph_number)*8+7-safe_to_integer(chargen_y_hold);
                 end if;
                 n_glyph_data_address <= dec_ga;
@@ -6254,7 +6321,7 @@ begin
             else
               paint_bits_remaining <= paint_bits_remaining - 4;
             end if;
-          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 1 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed = '1') then
+          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 1 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed_p = '1') then
             -- K325T fast RRB: two nybls per cycle
             rb_v1 := rb_nib_px(paint_full_colour_data(3 downto 0), paint_with_alpha, force_chars_foreground,
                                force_chars_background, paint_foreground, paint_background_with_any_reverse,
@@ -6318,7 +6385,7 @@ begin
               end if;
             end if;
             paint_full_colour_data(59 downto 0) <= paint_full_colour_data(63 downto 4);
-            if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed='1' then
+            if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed_p='1' then
               raster_buffer_write_address(9 downto 0) <= raster_buffer_write_address(9 downto 0) + 1;
               raster_buffer_max_write_address <= raster_buffer_write_address(9 downto 0) + 1;
             else
@@ -6373,7 +6440,7 @@ begin
             else
               paint_bits_remaining <= paint_bits_remaining - 4;
             end if;
-          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 1 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed = '1') then
+          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 1 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed_p = '1') then
             -- K325T fast RRB: two bytes per cycle (after a 4 px step: its second pair's chain)
             if rb_quad = '1' then c17 := rb_q17; else c17 := raster_buffer_write_data(17); end if;
             rb_v1 := rb_fcm_px(paint_full_colour_data(7 downto 0), paint_with_alpha, force_chars_foreground,
@@ -6436,7 +6503,7 @@ begin
               end if;
             end if;
             paint_full_colour_data(55 downto 0) <= paint_full_colour_data(63 downto 8);
-            if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed='1' then
+            if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed_p='1' then
               raster_buffer_write_address(9 downto 0) <= raster_buffer_write_address(9 downto 0) + 1;
               raster_buffer_max_write_address <= raster_buffer_write_address(9 downto 0) + 1;
             else
@@ -6566,7 +6633,7 @@ begin
             if paint_bits_remaining = 4 then
               paint_fsm_state <= Idle;
             end if;
-          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 2 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed = '1') then
+          elsif rb_fast_s(1) = '1' and paint_bits_remaining >= 2 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed_p = '1') then
             -- K325T fast RRB: two bits per cycle
             rb_v1 := rb_mono_px(paint_buffer(0), force_chars_foreground, force_chars_background,
                                 paint_foreground, paint_background, raster_buffer_write_data(17));
@@ -6602,7 +6669,7 @@ begin
                 raster_buffer_write_data(7 downto 0) <= paint_background;
                 report "Painting background pixel in colour $" & to_hstring(paint_background) severity note;
               end if;
-              if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed='1' then
+              if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed_p='1' then
                 raster_buffer_write_address(9 downto 0) <= raster_buffer_write_address(9 downto 0) + 1;
                 raster_buffer_max_write_address <= raster_buffer_write_address(9 downto 0) + 1;
               else
@@ -6730,7 +6797,7 @@ begin
             if paint_bits_remaining = 2 then
               paint_fsm_state <= Idle;
             end if;
-          elsif rb_fast_s(1) = '1' and paint_bits_remaining /= 0 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed = '1') then
+          elsif rb_fast_s(1) = '1' and paint_bits_remaining /= 0 and (raster_buffer_write_address(9 downto 0) <= 1020 or rrb_wraparound_allowed_p = '1') then
             -- K325T fast RRB: one double-wide multicolour pixel per cycle (no Hold state)
             rb_v1 := rb_mc_px(paint_buffer(1 downto 0), force_chars_foreground, force_chars_background,
                               paint_foreground, paint_background, paint_mc1, paint_mc2,
@@ -6777,7 +6844,7 @@ begin
                 when others =>
                   null;
               end case;
-              if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed='1' then
+              if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed_p='1' then
                 raster_buffer_write_address(9 downto 0) <= raster_buffer_write_address(9 downto 0) + 1;
                 raster_buffer_max_write_address <= raster_buffer_write_address(9 downto 0) + 1;
               else
@@ -6795,7 +6862,7 @@ begin
             paint_fsm_state <= PaintMultiColourHold;
           end if;
         when PaintMultiColourHold =>
-          if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed='1' then
+          if (raster_buffer_write_address(9 downto 0) /= "1111111110") or rrb_wraparound_allowed_p='1' then
             raster_buffer_write_address(9 downto 0) <= raster_buffer_write_address(9 downto 0) + 1;
             raster_buffer_max_write_address <= raster_buffer_write_address(9 downto 0) + 1;
           else
@@ -6855,9 +6922,9 @@ begin
   end process;
 
   -- charaddress generation
-  process(raster_fetch_state,glyph_data_address,reg_char_y16,charrow_repeated)
+  process(raster_fetch_state,glyph_data_address,reg_char_y16_p,charrow_repeated)
   begin
-    if reg_char_y16 = '0' then
+    if reg_char_y16_p = '0' then
       charaddress <= safe_to_integer(glyph_data_address(11 downto 0));
     else
       if charrow_repeated='0' then
@@ -6885,7 +6952,7 @@ begin
   -- raster buffer read address/sub calculations
   -- pulled out so "next" value can be fed directly to raster buffer ram read address.
   process(raster_buffer_read_address,raster_buffer_read_address_sub,chargen_x_scale_drive,xcounter,x_chargen_start_minus1,
-          reg_h640)
+          reg_h640_p)
   begin
     raster_buffer_read_address_next <= raster_buffer_read_address;
     if xcounter = x_chargen_start_minus1 then
@@ -6894,7 +6961,7 @@ begin
       raster_buffer_read_address_next(9 downto 0) <= (others => '0');
       raster_buffer_read_address_sub_next(9 downto 0) <= (others => '0');
     else
-      if reg_h640='1' then
+      if reg_h640_p='1' then
         -- 640 wide characters use x scale directly
         if raster_buffer_read_address_sub >= 240 then
           raster_buffer_read_address_sub_next <= raster_buffer_read_address_sub - 240 + chargen_x_scale_drive;
@@ -7071,8 +7138,8 @@ begin
 
       sprite_h640_delayed <= sprite_h640;
       sprite_v400s_delayed <= sprite_v400s;
-      reg_h640_delayed <= reg_h640;
-      reg_h1280_delayed <= reg_h1280;
+      reg_h640_delayed <= reg_h640_p;
+      reg_h1280_delayed <= reg_h1280_p;
       external_frame_x_zero_latched <= external_frame_x_zero;
       last_external_frame_x_zero_latched <= external_frame_x_zero_latched;
 
@@ -7092,5 +7159,86 @@ begin
   end process;
 
   ycounter_out <= safe_to_integer(ycounter);
+
+  -- cfg_px_sync (K325T): every configuration register below is written only by the CPU-side
+  -- process (cpuclock) and read here, in the pixel clock domain, through its _p name.  With
+  -- cfg_px_sync the pixel logic sees a copy taken on the next pixel clock edge: a CPU write
+  -- reaches the display 1 pixel clock (12.3 ns) later than before; nothing else changes.
+  cfgpx: process (pixelclock) is
+  begin
+    if rising_edge(pixelclock) then
+        rrb_wraparound_allowed_px <= rrb_wraparound_allowed;
+        bitplanes_x_start_px <= bitplanes_x_start;
+        bitplane_enables_px <= bitplane_enables;
+        reg_char_y16_px <= reg_char_y16;
+        sprite_sixteen_colour_enables_px <= sprite_sixteen_colour_enables;
+        shadow_mask_enable_px <= shadow_mask_enable;
+        bitplane_mode_px <= bitplane_mode;
+        reg_v400_px <= reg_v400;
+        reg_xcounter_delay_px <= reg_xcounter_delay;
+        reg_alpha_delay_px <= reg_alpha_delay;
+        sprite_extended_height_size_px <= sprite_extended_height_size;
+        bitplanes_y_start_px <= bitplanes_y_start;
+        sprite_extended_width_enables_px <= sprite_extended_width_enables;
+        reg_h1280_px <= reg_h1280;
+        sixteenbit_charset_px <= sixteenbit_charset;
+        sprite_bitplane_enables_px <= sprite_bitplane_enables;
+        sprite_y_adjust_px <= sprite_y_adjust;
+        screen_ram_base_px <= screen_ram_base;
+        raster_buffer_double_line_px <= raster_buffer_double_line;
+        debug_y_px <= debug_y;
+        reg_h640_px <= reg_h640;
+        text_mode_px <= text_mode;
+        debug_x_px <= debug_x;
+        character_set_address_px <= character_set_address;
+        horizontal_filter_px <= horizontal_filter;
+        multicolour_mode_px <= multicolour_mode;
+        sprite_continuous_pointer_monitoring_px <= sprite_continuous_pointer_monitoring;
+        colour_ram_base_px <= colour_ram_base;
+        extended_background_mode_px <= extended_background_mode;
+    end if;
+  end process;
+  -- debug pixel read-back ($D04D-F style debug registers) from a cpuclock copy: the value is a
+  -- snapshot of the pixel at debug_x/debug_y, latched by the pixel logic; the CPU sees it one CPU
+  -- cycle later than before
+  dbgpx: process (cpuclock) is
+  begin
+    if rising_edge(cpuclock) then
+      debug_pixel_red_c <= debug_pixel_red; debug_pixel_green_c <= debug_pixel_green;
+      debug_pixel_blue_c <= debug_pixel_blue;
+    end if;
+  end process;
+  debug_pixel_red_r <= debug_pixel_red_c when cfg_px_sync else debug_pixel_red;
+  debug_pixel_green_r <= debug_pixel_green_c when cfg_px_sync else debug_pixel_green;
+  debug_pixel_blue_r <= debug_pixel_blue_c when cfg_px_sync else debug_pixel_blue;
+  extended_background_mode_p <= extended_background_mode_px when cfg_px_sync else extended_background_mode;
+  rrb_wraparound_allowed_p <= rrb_wraparound_allowed_px when cfg_px_sync else rrb_wraparound_allowed;
+  bitplanes_x_start_p <= bitplanes_x_start_px when cfg_px_sync else bitplanes_x_start;
+  bitplane_enables_p <= bitplane_enables_px when cfg_px_sync else bitplane_enables;
+  reg_char_y16_p <= reg_char_y16_px when cfg_px_sync else reg_char_y16;
+  sprite_sixteen_colour_enables_p <= sprite_sixteen_colour_enables_px when cfg_px_sync else sprite_sixteen_colour_enables;
+  shadow_mask_enable_p <= shadow_mask_enable_px when cfg_px_sync else shadow_mask_enable;
+  bitplane_mode_p <= bitplane_mode_px when cfg_px_sync else bitplane_mode;
+  reg_v400_p <= reg_v400_px when cfg_px_sync else reg_v400;
+  reg_xcounter_delay_p <= reg_xcounter_delay_px when cfg_px_sync else reg_xcounter_delay;
+  reg_alpha_delay_p <= reg_alpha_delay_px when cfg_px_sync else reg_alpha_delay;
+  sprite_extended_height_size_p <= sprite_extended_height_size_px when cfg_px_sync else sprite_extended_height_size;
+  bitplanes_y_start_p <= bitplanes_y_start_px when cfg_px_sync else bitplanes_y_start;
+  sprite_extended_width_enables_p <= sprite_extended_width_enables_px when cfg_px_sync else sprite_extended_width_enables;
+  reg_h1280_p <= reg_h1280_px when cfg_px_sync else reg_h1280;
+  sixteenbit_charset_p <= sixteenbit_charset_px when cfg_px_sync else sixteenbit_charset;
+  sprite_bitplane_enables_p <= sprite_bitplane_enables_px when cfg_px_sync else sprite_bitplane_enables;
+  sprite_y_adjust_p <= sprite_y_adjust_px when cfg_px_sync else sprite_y_adjust;
+  screen_ram_base_p <= screen_ram_base_px when cfg_px_sync else screen_ram_base;
+  raster_buffer_double_line_p <= raster_buffer_double_line_px when cfg_px_sync else raster_buffer_double_line;
+  debug_y_p <= debug_y_px when cfg_px_sync else debug_y;
+  reg_h640_p <= reg_h640_px when cfg_px_sync else reg_h640;
+  text_mode_p <= text_mode_px when cfg_px_sync else text_mode;
+  debug_x_p <= debug_x_px when cfg_px_sync else debug_x;
+  character_set_address_p <= character_set_address_px when cfg_px_sync else character_set_address;
+  horizontal_filter_p <= horizontal_filter_px when cfg_px_sync else horizontal_filter;
+  multicolour_mode_p <= multicolour_mode_px when cfg_px_sync else multicolour_mode;
+  sprite_continuous_pointer_monitoring_p <= sprite_continuous_pointer_monitoring_px when cfg_px_sync else sprite_continuous_pointer_monitoring;
+  colour_ram_base_p <= colour_ram_base_px when cfg_px_sync else colour_ram_base;
 
 end Behavioral;

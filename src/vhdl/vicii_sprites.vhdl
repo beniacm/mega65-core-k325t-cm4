@@ -44,6 +44,11 @@ use work.cputypes.all;
 use work.victypes.all;
 
 entity vicii_sprites is
+  generic (
+    -- K325T: the sprite units read pixel-clock copies of the registers snooped here
+    -- (see viciv.vhdl cfg_px_sync); false = direct use, as before.
+    cfg_px_sync : boolean := false
+    );
   Port (
     ----------------------------------------------------------------------
     -- dot clock & io clock
@@ -134,22 +139,52 @@ architecture behavioural of vicii_sprites is
   
   -- Description of VIC-II sprites
   signal sprite_x : sprite_vector_8  := (others => x"02");
+  signal sprite_x_px : sprite_vector_8 := (others => x"02");  -- cfg_px_sync copy
+  signal sprite_x_p  : sprite_vector_8 := (others => x"02");
   signal vicii_sprite_enables : std_logic_vector(7 downto 0) := (others => '1');
+  signal vicii_sprite_enables_px : std_logic_vector(7 downto 0) := (others => '1');  -- cfg_px_sync copy
+  signal vicii_sprite_enables_p  : std_logic_vector(7 downto 0) := (others => '1');
   signal vicii_sprite_xmsbs : std_logic_vector(7 downto 0) := (others => '0');
+  signal vicii_sprite_xmsbs_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal vicii_sprite_xmsbs_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal sprite_h640_msbs : std_logic_vector(7 downto 0) := (others => '0');
+  signal sprite_h640_msbs_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal sprite_h640_msbs_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal sprite_v400_msbs : std_logic_vector(7 downto 0) := (others => '0');
+  signal sprite_v400_msbs_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal sprite_v400_msbs_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal sprite_v400_super_msbs : std_logic_vector(7 downto 0) := (others => '0');
+  signal sprite_v400_super_msbs_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal sprite_v400_super_msbs_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal sprite_y : sprite_vector_8 := (others => to_unsigned(2,8));
+  signal sprite_y_px : sprite_vector_8 := (others => to_unsigned(2,8));  -- cfg_px_sync copy
+  signal sprite_y_p  : sprite_vector_8 := (others => to_unsigned(2,8));
   signal sprite_colours : sprite_vector_8 := (others => x"00");
+  signal sprite_colours_px : sprite_vector_8 := (others => x"00");  -- cfg_px_sync copy
+  signal sprite_colours_p  : sprite_vector_8 := (others => x"00");
   signal vicii_sprite_priority_bits : std_logic_vector(7 downto 0) := (others => '0');
+  signal vicii_sprite_priority_bits_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal vicii_sprite_priority_bits_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal sprite_multi0_colour : unsigned(7 downto 0) := x"04";
+  signal sprite_multi0_colour_px : unsigned(7 downto 0) := x"04";  -- cfg_px_sync copy
+  signal sprite_multi0_colour_p  : unsigned(7 downto 0) := x"04";
   signal sprite_multi1_colour : unsigned(7 downto 0) := x"05";
+  signal sprite_multi1_colour_px : unsigned(7 downto 0) := x"05";  -- cfg_px_sync copy
+  signal sprite_multi1_colour_p  : unsigned(7 downto 0) := x"05";
   signal vicii_sprite_multicolour_bits : std_logic_vector(7 downto 0) := (others => '0');
+  signal vicii_sprite_multicolour_bits_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal vicii_sprite_multicolour_bits_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal vicii_sprite_x_expand : std_logic_vector(7 downto 0) := (others => '0');
+  signal vicii_sprite_x_expand_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal vicii_sprite_x_expand_p  : std_logic_vector(7 downto 0) := (others => '0');
   signal vicii_sprite_y_expand : std_logic_vector(7 downto 0) := (others => '0');
+  signal vicii_sprite_y_expand_px : std_logic_vector(7 downto 0) := (others => '0');  -- cfg_px_sync copy
+  signal vicii_sprite_y_expand_p  : std_logic_vector(7 downto 0) := (others => '0');
 
   -- if set, then upper nybl of colours are used, else only lower nybls, ala VIC-II
   signal viciii_extended_attributes : std_logic := '1';
+  signal viciii_extended_attributes_px : std_logic := '1';  -- cfg_px_sync copy
+  signal viciii_extended_attributes_p  : std_logic := '1';
 
   -- Pass sprite data out along the chain and out the end 
   signal sprite_datavalid_out : std_logic := '0';
@@ -402,20 +437,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 7,
-             sprite_x(9) => sprite_h640_msbs(7),
-             sprite_x(8) => vicii_sprite_xmsbs(7),
-             sprite_x(7 downto 0) => sprite_x(7),
-             sprite_y(7 downto 0) => sprite_y(7),
-             sprite_y(8) => sprite_v400_msbs(7),
-             sprite_y(9) => sprite_v400_super_msbs(7),
-             sprite_colour => sprite_colours(7),
-             sprite_enable => vicii_sprite_enables(7),
-             sprite_priority => vicii_sprite_priority_bits(7),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(7),
-             sprite_stretch_x => vicii_sprite_x_expand(7),
-             sprite_stretch_y => vicii_sprite_y_expand(7),
+             sprite_x(9) => sprite_h640_msbs_p(7),
+             sprite_x(8) => vicii_sprite_xmsbs_p(7),
+             sprite_x(7 downto 0) => sprite_x_p(7),
+             sprite_y(7 downto 0) => sprite_y_p(7),
+             sprite_y(8) => sprite_v400_msbs_p(7),
+             sprite_y(9) => sprite_v400_super_msbs_p(7),
+             sprite_colour => sprite_colours_p(7),
+             sprite_enable => vicii_sprite_enables_p(7),
+             sprite_priority => vicii_sprite_priority_bits_p(7),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(7),
+             sprite_stretch_x => vicii_sprite_x_expand_p(7),
+             sprite_stretch_y => vicii_sprite_y_expand_p(7),
              sprite_map_in => x"00",
              sprite_fg_map_in => "00000000",
              sprite_map_out => sprite_map_7_6,
@@ -481,20 +516,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 6,
-             sprite_x(9) => sprite_h640_msbs(6),
-             sprite_x(8) => vicii_sprite_xmsbs(6),
-             sprite_x(7 downto 0) => sprite_x(6),
-             sprite_y(7 downto 0) => sprite_y(6),
-             sprite_y(8) => sprite_v400_msbs(6),
-             sprite_y(9) => sprite_v400_super_msbs(6),
-             sprite_colour => sprite_colours(6),
-             sprite_enable => vicii_sprite_enables(6),
-             sprite_priority => vicii_sprite_priority_bits(6),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(6),
-             sprite_stretch_x => vicii_sprite_x_expand(6),
-             sprite_stretch_y => vicii_sprite_y_expand(6),
+             sprite_x(9) => sprite_h640_msbs_p(6),
+             sprite_x(8) => vicii_sprite_xmsbs_p(6),
+             sprite_x(7 downto 0) => sprite_x_p(6),
+             sprite_y(7 downto 0) => sprite_y_p(6),
+             sprite_y(8) => sprite_v400_msbs_p(6),
+             sprite_y(9) => sprite_v400_super_msbs_p(6),
+             sprite_colour => sprite_colours_p(6),
+             sprite_enable => vicii_sprite_enables_p(6),
+             sprite_priority => vicii_sprite_priority_bits_p(6),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(6),
+             sprite_stretch_x => vicii_sprite_x_expand_p(6),
+             sprite_stretch_y => vicii_sprite_y_expand_p(6),
 
              sprite_fg_map_in => sprite_fg_map_7_6,
              sprite_map_in => sprite_map_7_6,
@@ -561,20 +596,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 5,
-             sprite_x(9) => sprite_h640_msbs(5),
-             sprite_x(8) => vicii_sprite_xmsbs(5),
-             sprite_x(7 downto 0) => sprite_x(5),
-             sprite_y(7 downto 0) => sprite_y(5),
-             sprite_y(8) => sprite_v400_msbs(5),
-             sprite_y(9) => sprite_v400_super_msbs(5),
-             sprite_colour => sprite_colours(5),
-             sprite_enable => vicii_sprite_enables(5),
-             sprite_priority => vicii_sprite_priority_bits(5),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(5),
-             sprite_stretch_x => vicii_sprite_x_expand(5),
-             sprite_stretch_y => vicii_sprite_y_expand(5),
+             sprite_x(9) => sprite_h640_msbs_p(5),
+             sprite_x(8) => vicii_sprite_xmsbs_p(5),
+             sprite_x(7 downto 0) => sprite_x_p(5),
+             sprite_y(7 downto 0) => sprite_y_p(5),
+             sprite_y(8) => sprite_v400_msbs_p(5),
+             sprite_y(9) => sprite_v400_super_msbs_p(5),
+             sprite_colour => sprite_colours_p(5),
+             sprite_enable => vicii_sprite_enables_p(5),
+             sprite_priority => vicii_sprite_priority_bits_p(5),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(5),
+             sprite_stretch_x => vicii_sprite_x_expand_p(5),
+             sprite_stretch_y => vicii_sprite_y_expand_p(5),
 
              sprite_fg_map_in => sprite_fg_map_6_5,
              sprite_map_in => sprite_map_6_5,
@@ -641,20 +676,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 4,
-             sprite_x(9) => sprite_h640_msbs(4),
-             sprite_x(8) => vicii_sprite_xmsbs(4),
-             sprite_x(7 downto 0) => sprite_x(4),
-             sprite_y(7 downto 0) => sprite_y(4),
-             sprite_y(8) => sprite_v400_msbs(4),
-             sprite_y(9) => sprite_v400_super_msbs(4),
-             sprite_colour => sprite_colours(4),
-             sprite_enable => vicii_sprite_enables(4),
-             sprite_priority => vicii_sprite_priority_bits(4),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(4),
-             sprite_stretch_x => vicii_sprite_x_expand(4),
-             sprite_stretch_y => vicii_sprite_y_expand(4),
+             sprite_x(9) => sprite_h640_msbs_p(4),
+             sprite_x(8) => vicii_sprite_xmsbs_p(4),
+             sprite_x(7 downto 0) => sprite_x_p(4),
+             sprite_y(7 downto 0) => sprite_y_p(4),
+             sprite_y(8) => sprite_v400_msbs_p(4),
+             sprite_y(9) => sprite_v400_super_msbs_p(4),
+             sprite_colour => sprite_colours_p(4),
+             sprite_enable => vicii_sprite_enables_p(4),
+             sprite_priority => vicii_sprite_priority_bits_p(4),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(4),
+             sprite_stretch_x => vicii_sprite_x_expand_p(4),
+             sprite_stretch_y => vicii_sprite_y_expand_p(4),
 
              sprite_fg_map_in => sprite_fg_map_5_4,
              sprite_map_in => sprite_map_5_4,
@@ -721,20 +756,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 3,
-             sprite_x(9) => sprite_h640_msbs(3),
-             sprite_x(8) => vicii_sprite_xmsbs(3),
-             sprite_x(7 downto 0) => sprite_x(3),
-             sprite_y(7 downto 0) => sprite_y(3),
-             sprite_y(8) => sprite_v400_msbs(3),
-             sprite_y(9) => sprite_v400_super_msbs(3),
-             sprite_colour => sprite_colours(3),
-             sprite_enable => vicii_sprite_enables(3),
-             sprite_priority => vicii_sprite_priority_bits(3),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(3),
-             sprite_stretch_x => vicii_sprite_x_expand(3),
-             sprite_stretch_y => vicii_sprite_y_expand(3),
+             sprite_x(9) => sprite_h640_msbs_p(3),
+             sprite_x(8) => vicii_sprite_xmsbs_p(3),
+             sprite_x(7 downto 0) => sprite_x_p(3),
+             sprite_y(7 downto 0) => sprite_y_p(3),
+             sprite_y(8) => sprite_v400_msbs_p(3),
+             sprite_y(9) => sprite_v400_super_msbs_p(3),
+             sprite_colour => sprite_colours_p(3),
+             sprite_enable => vicii_sprite_enables_p(3),
+             sprite_priority => vicii_sprite_priority_bits_p(3),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(3),
+             sprite_stretch_x => vicii_sprite_x_expand_p(3),
+             sprite_stretch_y => vicii_sprite_y_expand_p(3),
 
              sprite_fg_map_in => sprite_fg_map_4_3,
              sprite_map_in => sprite_map_4_3,
@@ -801,20 +836,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 2,
-             sprite_x(9) => sprite_h640_msbs(2),
-             sprite_x(8) => vicii_sprite_xmsbs(2),
-             sprite_x(7 downto 0) => sprite_x(2),
-             sprite_y(7 downto 0) => sprite_y(2),
-             sprite_y(8) => sprite_v400_msbs(2),
-             sprite_y(9) => sprite_v400_super_msbs(2),
-             sprite_colour => sprite_colours(2),
-             sprite_enable => vicii_sprite_enables(2),
-             sprite_priority => vicii_sprite_priority_bits(2),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(2),
-             sprite_stretch_x => vicii_sprite_x_expand(2),
-             sprite_stretch_y => vicii_sprite_y_expand(2),
+             sprite_x(9) => sprite_h640_msbs_p(2),
+             sprite_x(8) => vicii_sprite_xmsbs_p(2),
+             sprite_x(7 downto 0) => sprite_x_p(2),
+             sprite_y(7 downto 0) => sprite_y_p(2),
+             sprite_y(8) => sprite_v400_msbs_p(2),
+             sprite_y(9) => sprite_v400_super_msbs_p(2),
+             sprite_colour => sprite_colours_p(2),
+             sprite_enable => vicii_sprite_enables_p(2),
+             sprite_priority => vicii_sprite_priority_bits_p(2),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(2),
+             sprite_stretch_x => vicii_sprite_x_expand_p(2),
+             sprite_stretch_y => vicii_sprite_y_expand_p(2),
 
              sprite_fg_map_in => sprite_fg_map_3_2,
              sprite_map_in => sprite_map_3_2,
@@ -881,20 +916,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 1,
-             sprite_x(9) => sprite_h640_msbs(1),
-             sprite_x(8) => vicii_sprite_xmsbs(1),
-             sprite_x(7 downto 0) => sprite_x(1),
-             sprite_y(7 downto 0) => sprite_y(1),
-             sprite_y(8) => sprite_v400_msbs(1),
-             sprite_y(9) => sprite_v400_super_msbs(1),
-             sprite_colour => sprite_colours(1),
-             sprite_enable => vicii_sprite_enables(1),
-             sprite_priority => vicii_sprite_priority_bits(1),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(1),
-             sprite_stretch_x => vicii_sprite_x_expand(1),
-             sprite_stretch_y => vicii_sprite_y_expand(1),
+             sprite_x(9) => sprite_h640_msbs_p(1),
+             sprite_x(8) => vicii_sprite_xmsbs_p(1),
+             sprite_x(7 downto 0) => sprite_x_p(1),
+             sprite_y(7 downto 0) => sprite_y_p(1),
+             sprite_y(8) => sprite_v400_msbs_p(1),
+             sprite_y(9) => sprite_v400_super_msbs_p(1),
+             sprite_colour => sprite_colours_p(1),
+             sprite_enable => vicii_sprite_enables_p(1),
+             sprite_priority => vicii_sprite_priority_bits_p(1),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(1),
+             sprite_stretch_x => vicii_sprite_x_expand_p(1),
+             sprite_stretch_y => vicii_sprite_y_expand_p(1),
 
              sprite_fg_map_in => sprite_fg_map_2_1,
              sprite_map_in => sprite_map_2_1,
@@ -961,20 +996,20 @@ begin
              
              -- Also pass in sprite data
              sprite_number => 0,
-             sprite_x(9) => sprite_h640_msbs(0),
-             sprite_x(8) => vicii_sprite_xmsbs(0),
-             sprite_x(7 downto 0) => sprite_x(0),
-             sprite_y(7 downto 0) => sprite_y(0),
-             sprite_y(8) => sprite_v400_msbs(0),
-             sprite_y(9) => sprite_v400_super_msbs(0),
-             sprite_colour => sprite_colours(0),
-             sprite_enable => vicii_sprite_enables(0),
-             sprite_priority => vicii_sprite_priority_bits(0),
-             sprite_multi0_colour => sprite_multi0_colour,
-             sprite_multi1_colour => sprite_multi1_colour,
-             sprite_is_multicolour => vicii_sprite_multicolour_bits(0),
-             sprite_stretch_x => vicii_sprite_x_expand(0),
-             sprite_stretch_y => vicii_sprite_y_expand(0),
+             sprite_x(9) => sprite_h640_msbs_p(0),
+             sprite_x(8) => vicii_sprite_xmsbs_p(0),
+             sprite_x(7 downto 0) => sprite_x_p(0),
+             sprite_y(7 downto 0) => sprite_y_p(0),
+             sprite_y(8) => sprite_v400_msbs_p(0),
+             sprite_y(9) => sprite_v400_super_msbs_p(0),
+             sprite_colour => sprite_colours_p(0),
+             sprite_enable => vicii_sprite_enables_p(0),
+             sprite_priority => vicii_sprite_priority_bits_p(0),
+             sprite_multi0_colour => sprite_multi0_colour_p,
+             sprite_multi1_colour => sprite_multi1_colour_p,
+             sprite_is_multicolour => vicii_sprite_multicolour_bits_p(0),
+             sprite_stretch_x => vicii_sprite_x_expand_p(0),
+             sprite_stretch_y => vicii_sprite_y_expand_p(0),
 
              sprite_fg_map_in => sprite_fg_map_1_0,
              sprite_map_in => sprite_map_1_0,
@@ -1181,4 +1216,42 @@ begin
 
   end process;
   
+  -- cfg_px_sync (K325T): pixel-clock copies of the snooped sprite registers (written only by the
+  -- cpuclock process above); a CPU write reaches the sprite units 1 pixel clock later than before.
+  cfgpx: process (pixelclock) is
+  begin
+    if rising_edge(pixelclock) then
+        sprite_x_px <= sprite_x;
+        sprite_y_px <= sprite_y;
+        vicii_sprite_xmsbs_px <= vicii_sprite_xmsbs;
+        vicii_sprite_enables_px <= vicii_sprite_enables;
+        vicii_sprite_y_expand_px <= vicii_sprite_y_expand;
+        vicii_sprite_priority_bits_px <= vicii_sprite_priority_bits;
+        vicii_sprite_multicolour_bits_px <= vicii_sprite_multicolour_bits;
+        vicii_sprite_x_expand_px <= vicii_sprite_x_expand;
+        sprite_multi0_colour_px <= sprite_multi0_colour;
+        sprite_multi1_colour_px <= sprite_multi1_colour;
+        sprite_colours_px <= sprite_colours;
+        viciii_extended_attributes_px <= viciii_extended_attributes;
+        sprite_h640_msbs_px <= sprite_h640_msbs;
+        sprite_v400_msbs_px <= sprite_v400_msbs;
+        sprite_v400_super_msbs_px <= sprite_v400_super_msbs;
+    end if;
+  end process;
+  sprite_x_p <= sprite_x_px when cfg_px_sync else sprite_x;
+  sprite_y_p <= sprite_y_px when cfg_px_sync else sprite_y;
+  vicii_sprite_xmsbs_p <= vicii_sprite_xmsbs_px when cfg_px_sync else vicii_sprite_xmsbs;
+  vicii_sprite_enables_p <= vicii_sprite_enables_px when cfg_px_sync else vicii_sprite_enables;
+  vicii_sprite_y_expand_p <= vicii_sprite_y_expand_px when cfg_px_sync else vicii_sprite_y_expand;
+  vicii_sprite_priority_bits_p <= vicii_sprite_priority_bits_px when cfg_px_sync else vicii_sprite_priority_bits;
+  vicii_sprite_multicolour_bits_p <= vicii_sprite_multicolour_bits_px when cfg_px_sync else vicii_sprite_multicolour_bits;
+  vicii_sprite_x_expand_p <= vicii_sprite_x_expand_px when cfg_px_sync else vicii_sprite_x_expand;
+  sprite_multi0_colour_p <= sprite_multi0_colour_px when cfg_px_sync else sprite_multi0_colour;
+  sprite_multi1_colour_p <= sprite_multi1_colour_px when cfg_px_sync else sprite_multi1_colour;
+  sprite_colours_p <= sprite_colours_px when cfg_px_sync else sprite_colours;
+  viciii_extended_attributes_p <= viciii_extended_attributes_px when cfg_px_sync else viciii_extended_attributes;
+  sprite_h640_msbs_p <= sprite_h640_msbs_px when cfg_px_sync else sprite_h640_msbs;
+  sprite_v400_msbs_p <= sprite_v400_msbs_px when cfg_px_sync else sprite_v400_msbs;
+  sprite_v400_super_msbs_p <= sprite_v400_super_msbs_px when cfg_px_sync else sprite_v400_super_msbs;
+
 end behavioural;
