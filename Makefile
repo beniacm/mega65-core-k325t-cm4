@@ -1352,8 +1352,11 @@ $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc 
 # (default ExtraTimingOpt; e.g. Explore, ExtraPostPlacementOpt, EarlyBlockPlacement -- the result
 # changes with the netlist, so try a few when a build misses).  K325T_THREADS: Vivado threads per
 # step (empty = default).  The settings are kept in vivado/qmtech-k325t-cm4-radxacm3.setting; changing one regenerates
-# the project.  Flash slot 0 build (clock switch): make K325T_CPU_HZ=54000000 K325T_CLKSW=1
-# K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 bin/qmtech-k325t-cm4-radxacm3.bit
+# the project.  Clock-switch build without the module picture (K325T_LINUXFB=0): make K325T_CPU_HZ=54000000
+# K325T_CLKSW=1 K325T_IMPL=extratiming K325T_PLACE=EarlyBlockPlacement K325T_THREADS=4 bin/qmtech-k325t-cm4-radxacm3.bit
+# (cpu54 +0.208 ns; the other directives gave +0.002..+0.014 ns on that netlist).  The rig-2026-12-06 slot 0
+# build (with the picture, before K325T_LINUXFB) used K325T_PLACE=ExtraPostPlacementOpt.  VERSION_PIN (src/version.sh)
+# repeats a build bit for bit.
 K325T_CPU_HZ ?= 40500000
 K325T_IMPL ?= default
 K325T_PLACE ?= ExtraTimingOpt
