@@ -51,7 +51,11 @@ entity container is
     -- Clock switch (Makefile K325T_CLKSW=1, needs cpu_hz = 54000000): the CPU domain runs on a real
     -- 40.5 MHz clock after reset (compatible) or on 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1),
     -- selected by a BUFGMUX_CTRL; everything that counts real time follows the selected clock.
-    clk_switch : boolean := false
+    clk_switch : boolean := false;
+    -- The module's own picture (linux_fb, BT1120 / BT.656 input, HDMI source switch, ~104 RAMB36).
+    -- false (Makefile K325T_LINUXFB=0, the Radxa target's default): none of it is built; the bt_*
+    -- inputs are unused, bridge VIDEO 0x70 has no effect, STATUS 51 reads 0x80 (0x81 with it).
+    linux_pic : boolean := true
   );
   port (
     clk_in       : in std_logic;      -- 50 MHz, F22
@@ -528,18 +532,34 @@ begin
   -- The Rockchip's picture in its own video buffer; shown instead of the core's picture
   -- when the Rockchip sets bridge VIDEO bit 0 (m65ctl view linux).  Same 576p timing,
   -- so switching is seamless.
-  btclk_bufg : BUFG port map (I => bt_clk, O => bt_clk_b);
-  linuxfb0 : entity work.linux_fb
-    generic map ( BT656 => bt656 )
-    port map (
-      bt_clk => bt_clk_b, bt_d => bt_d,
-      clk27 => clock27, show_linux => video_sel(0), cap_rise => video_sel(1), cap_uv => video_sel(2), diag => video_diag,
-      diag2 => video_diag2,
-      in_de => hdmi_dataenable, in_hs => v_hdmi_hsync, in_vs => v_vsync,
-      in_r => v_red, in_g => v_green, in_b => v_blue,
-      out_de => lf_de, out_hs => lf_hs, out_vs => lf_vs,
-      out_r => lf_r, out_g => lf_g, out_b => lf_b,
-      linux_locked => open);
+  gen_linux_pic : if linux_pic generate
+    btclk_bufg : BUFG port map (I => bt_clk, O => bt_clk_b);
+    linuxfb0 : entity work.linux_fb
+      generic map ( BT656 => bt656 )
+      port map (
+        bt_clk => bt_clk_b, bt_d => bt_d,
+        clk27 => clock27, show_linux => video_sel(0), cap_rise => video_sel(1), cap_uv => video_sel(2), diag => video_diag,
+        diag2 => video_diag2,
+        in_de => hdmi_dataenable, in_hs => v_hdmi_hsync, in_vs => v_vsync,
+        in_r => v_red, in_g => v_green, in_b => v_blue,
+        out_de => lf_de, out_hs => lf_hs, out_vs => lf_vs,
+        out_r => lf_r, out_g => lf_g, out_b => lf_b,
+        linux_locked => open);
+  end generate;
+  -- Without the module's picture: the core's picture through one clock27 register, the same
+  -- delay as linux_fb's pass-through (the HDMI output timing is unchanged); bt_clk / bt_d are
+  -- left unconnected.
+  gen_no_linux_pic : if not linux_pic generate
+    process (clock27) is
+    begin
+      if rising_edge(clock27) then
+        lf_de <= hdmi_dataenable; lf_hs <= v_hdmi_hsync; lf_vs <= v_vsync;
+        lf_r  <= v_red;           lf_g  <= v_green;      lf_b  <= v_blue;
+      end if;
+    end process;
+    video_diag  <= (others => '0');
+    video_diag2 <= (others => '0');
+  end generate;
 
   hdmi0 : entity work.vga_to_hdmi
     port map(
@@ -639,7 +659,8 @@ begin
     -- 162 MHz clocks per monitor UART bit = the monitor's own rate cpu_hz / (cpu_hz / 2 MHz):
     -- 80 (2.025 Mbaud) at 40.5 MHz, 81 (2.000 Mbaud) at 54 MHz
     generic map(BIT_CLKS => 162000000 / (CPU_HZ_LO / (CPU_HZ_LO / 2000000)),
-                BIT_CLKS_FAST => 162000000 / (cpu_hz / (cpu_hz / 2000000)))
+                BIT_CLKS_FAST => 162000000 / (cpu_hz / (cpu_hz / 2000000)),
+                LINUX_PIC => linux_pic)
     port map(
       clk => clock162, cpuclk => cpuclock, mon_fast => cpu_fast,
       spi_sck => rk_sck, spi_cs_n => rk_cs_n, spi_mosi => rk_mosi, spi_miso => rk_miso,

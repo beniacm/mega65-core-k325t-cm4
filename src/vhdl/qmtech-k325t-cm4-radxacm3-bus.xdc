@@ -11,6 +11,7 @@ set_property -dict {PACKAGE_PIN C13 IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_port
 set_property -dict {PACKAGE_PIN A12 IOSTANDARD LVCMOS33 PULLUP TRUE}   [get_ports rk_cs_n]
 set_property -dict {PACKAGE_PIN D14 IOSTANDARD LVCMOS33 DRIVE 8 SLEW FAST} [get_ports rk_miso]
 set_property IOB TRUE [get_ports {rk_sck rk_mosi rk_cs_n rk_miso}]
+## >>> module picture: replaced by qmtech-k325t-cm4-radxacm3-nopic.xdc when K325T_LINUXFB=0 (Makefile)
 ## The module's own picture: of the RK3566's video outputs only VOP_BT656_M1 reaches the FPGA here
 ## (8 data lines at twice the pixel clock: 54 MHz for 720x576p50; the BT1120 pads feed the module's
 ## Ethernet PHY).  linux_fb is built with BT656 => true (top generic bt656) and uses bt_d(7..0):
@@ -39,3 +40,4 @@ set_property -dict {PACKAGE_PIN E10 IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_port
 set_property -dict {PACKAGE_PIN B10 IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_ports {bt_d[15]}]
 set_false_path -from [get_ports {bt_d[*]}]
 set_clock_groups -asynchronous -group [get_clocks -include_generated_clocks bt_clk]
+## <<< module picture

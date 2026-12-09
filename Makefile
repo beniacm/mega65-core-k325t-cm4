@@ -1326,8 +1326,13 @@ preliminaries: $(VERILOGSRCDIR)/monitor_mem.v $(M65VHDL)
 
 # QMTech K325T with a Radxa CM3 instead of the Luckfox Core3566: the same design with the CM bus
 # section of the pin file replaced and the module's picture as BT.656 (top generic bt656).
-$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
-	awk -v f=$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc '/^## >>> CM bus/ { while ((getline l < f) > 0) print l; skip=1; next } /^## <<< CM bus/ { skip=0; next } !skip' $< > $@
+# K325T_LINUXFB (Radxa target only): 0 (default) builds no module picture (top generic linux_pic
+#   false: no linux_fb video buffer, about 104 RAMB36, no BT.656 input or its clock buffer, no HDMI
+#   source switch; the bt_* pins stay inputs with a pull-down, qmtech-k325t-cm4-radxacm3-nopic.xdc;
+#   bridge VIDEO 0x70 has no effect; STATUS 51 = 0x80).  1: the module's picture on the HDMI output
+#   (m65ctl view linux), as before (STATUS 51 = 0x81).  The Luckfox target always has the picture.
+$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-nopic.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
+	awk -v f=$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc -v np=$(if $(filter 1,$(K325T_LINUXFB)),,$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-nopic.xdc) '/^## >>> CM bus/ { while ((getline l < f) > 0) { if (l ~ /^## >>> module picture/) { if (np != "") { while ((getline m < np) > 0) print m; mp=1 } continue } if (l ~ /^## <<< module picture/) { mp=0; continue } if (!mp) print l } skip=1; next } /^## <<< CM bus/ { skip=0; next } !skip' $< > $@
 	if [ "$(K325T_CLKSW)" = 1 ]; then cat $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc >> $@; fi
 #
 # K325T_CPU_HZ (Radxa target only): the MEGA65 CPU clock.
@@ -1355,12 +1360,14 @@ K325T_PLACE ?= ExtraTimingOpt
 K325T_THREADS ?=
 K325T_CLKSW ?= 0
 K325T_CLKSW_GEN = $(if $(filter 1,$(K325T_CLKSW)),true,false)
-K325T_SETTING = cpu_hz=$(K325T_CPU_HZ) clksw=$(K325T_CLKSW) impl=$(K325T_IMPL) place=$(K325T_PLACE) threads=$(K325T_THREADS)
+K325T_LINUXFB ?= 0
+K325T_LINUXFB_GEN = $(if $(filter 1,$(K325T_LINUXFB)),true,false)
+K325T_SETTING = cpu_hz=$(K325T_CPU_HZ) clksw=$(K325T_CLKSW) impl=$(K325T_IMPL) place=$(K325T_PLACE) threads=$(K325T_THREADS) linuxfb=$(K325T_LINUXFB)
 vivado/qmtech-k325t-cm4-radxacm3.setting: FORCE
 	@echo "$(K325T_SETTING)" | cmp -s - $@ || echo "$(K325T_SETTING)" > $@
 vivado/qmtech-k325t-cm4-radxacm3_gen.tcl:	vivado/qmtech-k325t-cm4_gen.tcl $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	sed -e 's/^set project_name "qmtech-k325t-cm4"/set project_name "qmtech-k325t-cm4-radxacm3"/' -e 's,vhdl/qmtech-k325t-cm4\.xdc,vhdl/qmtech-k325t-cm4-radxacm3.xdc,g' $< > $@
-	echo 'set_property generic {bt656=true cpu_hz=$(K325T_CPU_HZ) clk_switch=$(K325T_CLKSW_GEN)} [get_filesets sources_1]' >> $@
+	echo 'set_property generic {bt656=true cpu_hz=$(K325T_CPU_HZ) clk_switch=$(K325T_CLKSW_GEN) linux_pic=$(K325T_LINUXFB_GEN)} [get_filesets sources_1]' >> $@
 vivado/qmtech-k325t-cm4-radxacm3_impl.tcl:	vivado/qmtech-k325t-cm4_impl.tcl Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	cp $< $@
 	if [ -n "$(K325T_THREADS)" ]; then \

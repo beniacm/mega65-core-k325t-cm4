@@ -28,7 +28,9 @@
 --   0x41 ETH_RXPUT: cmd, len_hi, len_lo, frame bytes incl. FCS (Rockchip -> MAC);
 --                   committed at CS rise if exactly len bytes arrived and a slot is free.
 --   0x70 VIDEO    : cmd, sel        -> HDMI picture source: b0 = 1 the Rockchip's own picture
---                   (BT1120 -> linux_fb video buffer), 0 = the core's picture (K325T)
+--                   (BT1120 -> linux_fb video buffer), 0 = the core's picture (K325T).
+--                   Without the picture (generic LINUX_PIC = false, STATUS 51 = 0x80) the command
+--                   is accepted and echoed in STATUS 59 but has no effect; 60..71 read 0.
 --                   b1 = sample the BT1120 data on the rising clock edge (else falling)
 --                   STATUS 59 = sel; 60..63 = linux_fb diagnostics (BT1120 clock domain):
 --                   frames seen (8) | lines of the last frame (12) | b3 rising edge, b2 data
@@ -56,6 +58,8 @@
 --      (20..23 stay 0: m65io's frame check reads bytes 20 and 21 as zero)
 --   25..36 SD bus 1 logic analyser (k325t_sd_pmod): SCLK edges (16), MISO-low edges (16),
 --      last 32 MISO bits and last 32 MOSI bits at the latest MISO-low edge (all BE)
+--   51 core capabilities: b7 = 1 (byte valid; 0x00 on older bitstreams), b0 = 1 the bitstream
+--      has the module's picture (VIDEO 0x70 switches the HDMI output), b6..b1 = 0
 --   52 core id  53 flash overrun  54..55 prefetch valid bitmap (BE)  56..57 prefetch hits
 --   (BE, wraps)  58 slot the emulator reads (16 = the SD_PUT slot)  59 VIDEO sel readback
 -- Read cache (v4): 16 prefetch slots + 1 demand slot (SD_PUT) in one 16 KB block RAM.  While
@@ -81,7 +85,9 @@ entity rk_bridge is
     BIT_CLKS : integer := 80;
     -- K325T clock switch: clocks per monitor UART bit while mon_fast = '1' (0 = BIT_CLKS)
     BIT_CLKS_FAST : integer := 0;
-    CORE_ID  : std_logic_vector(7 downto 0) := x"01"   -- STATUS byte 52: 1 = MEGA65, 2 = C64
+    CORE_ID  : std_logic_vector(7 downto 0) := x"01";  -- STATUS byte 52: 1 = MEGA65, 2 = C64
+    -- the bitstream has the module's picture (linux_fb): STATUS 51 b0, VIDEO 0x70 effective
+    LINUX_PIC : boolean := true
   );
   port (
     clk        : in  std_logic;              -- fast bridge clock (162 MHz)
@@ -400,7 +406,7 @@ begin
   flash_cs_n   <= fl_cs_r;
   flash_mosi   <= fl_tx(7);
   iprog_toggle <= ip_tog;
-  video_sel    <= vid_r;
+  video_sel    <= vid_r when LINUX_PIC else x"00";
   iprog_addr   <= ip_addr;
   rx_count   <= rxf_wp_d2 - rxf_rp;
   tx_free    <= to_unsigned(1024, 11) - (txf_wp - txf_rp);
@@ -439,6 +445,7 @@ begin
         when 19 => v := std_logic_vector(eth_drops_r);
         when 24 => v := sd_status;
         when 25 to 36 => v := sd_diag(95 - (st - 25) * 8 downto 88 - (st - 25) * 8);
+        when 51 => if LINUX_PIC then v := x"81"; else v := x"80"; end if;
         when 52 => v := CORE_ID;
         when 53 => v := "0000000" & fl_ovf;
         when 54 => v := vld(15 downto 8);
@@ -461,6 +468,9 @@ begin
         when 71 => v := video_diag2(7 downto 0);
         when others => v := x"00";
       end case;
+      if not LINUX_PIC and st >= 60 and st <= 71 then
+        v := x"00";                  -- no picture: its diagnostics read 0
+      end if;
       stat_q <= v;
     end if;
   end process;
