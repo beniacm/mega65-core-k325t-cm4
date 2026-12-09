@@ -18,10 +18,20 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-06`; built at `25f4cc1b5`, with the module picture (later commits of this branch add the option `K325T_LINUXFB`); configuration data 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` | flash slot 0 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch, no module picture | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-09`; built at `e885bf3f3`; configuration data 7,283,252 bytes, md5 `5237d38eaaa010c16e8a27d713164bb7` | flash slot 0 |
 | patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
-| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-06` | Linux module, PC |
-| X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-06` | flash slot 1 |
+| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-09` | Linux module, PC |
+| X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
+
+The slot 0 bitstream is repeated bit for bit (same configuration data) by this command on this
+branch (Vivado 2025.2.1; the version pin works from commit `3572165cc` on, and the commits after
+`e885bf3f3` change only documentation and `src/version.sh`):
+
+```
+VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
+     K325T_IMPL=extratiming K325T_PLACE=EarlyBlockPlacement K325T_THREADS=4 \
+     bin/qmtech-k325t-cm4-radxacm3.bit
+```
 
 ## Hardware
 
@@ -105,8 +115,7 @@ make bin/qmtech-k325t-cm4.bit                   # Luckfox Core3566 (40.5 MHz onl
 ```
 
 Add `K325T_LINUXFB=1` to a Radxa build for the module's picture on the HDMI output (module
-picture below); the bitstream of the known-good set was built with it (before the variable
-existed) and the placer directive `ExtraPostPlacementOpt`.
+picture below); the slot 0 build of `rig-2026-12-06` had it.
 
 Use `make` without `-j`. The Makefile updates the submodules on every run unless `DO_SMU=0` is
 set.
@@ -273,32 +282,33 @@ Make variables (Radxa target):
 | `K325T_THREADS` | Vivado threads per step (empty: Vivado's default) |
 | `K325T_LINUXFB` | `0` (default): no module picture; `1`: with it (module picture below) |
 
-The bitstream of the known-good set (with the module picture) was built from `25f4cc1b5` with
-`make K325T_CPU_HZ=54000000 K325T_CLKSW=1 K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt
-K325T_THREADS=4` (Vivado 2025.2.1, 4 threads). A build of tag `rig-2026-12-06` (32 minutes) with
-the same version string (`src/version.sh`: branch, date and hour, commit) gave byte-identical
-configuration data; a normal build embeds its own version string and differs. Figures of that
-build:
+The bitstream of the known-good set (no module picture) was built from `e885bf3f3` with the
+command under "Known-good set" (Vivado 2025.2.1, 4 threads, 27 minutes). A placement run of the
+first synthesis and that full `make` gave byte-identical configuration data; a normal build embeds
+its own version string and differs. Figures of that build:
 
 | figure | value |
 |---|---|
-| LUT / FF | 71,667 / 53,075 |
-| block RAM (RAMB36 of 445) | 425.5 |
-| configuration data | 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319` |
+| LUT / FF (routed) | 71,927 / 52,015 |
+| block RAM (RAMB36 of 445) | 321.5 |
+| configuration data | 7,283,252 bytes, md5 `5237d38eaaa010c16e8a27d713164bb7` |
 
 Timing as routed:
 
 | clock | setup slack | hold slack |
 |---|---|---|
-| cpu54 (54 MHz CPU) | +0.029 ns | +0.037 ns |
-| cpu40 (40.5 MHz CPU) | +6.196 ns | +0.037 ns |
-| clock162 / clock81p | +0.150 ns / +1.118 ns | |
+| cpu54 (54 MHz CPU) | +0.208 ns | +0.038 ns |
+| cpu40 (40.5 MHz CPU) | +6.375 ns | +0.038 ns |
+| clock162 / clock81p | +0.423 ns / +1.307 ns | |
 
-The 54 MHz margin is thin: three placements of the final netlist gave +0.000, +0.018 and
-+0.029 ns. Only 54 MHz operation uses those paths. A rebuild can miss timing; then try other
-`K325T_PLACE` values.
+The 54 MHz margin depends on the placement: four placer directives on this netlist gave +0.002
+to +0.208 ns (table under "Module picture"). The earlier slot 0 build with the module picture
+(`rig-2026-12-06`, built at `25f4cc1b5` with `K325T_PLACE=ExtraPostPlacementOpt`, configuration
+data 7,733,216 bytes, md5 `569f7562bd4b5b24932e1d56e3f4d319`) had +0.029 ns. Only 54 MHz
+operation uses those paths. A rebuild with another version string can miss timing; then try
+other `K325T_PLACE` values.
 
-Tested on the board:
+Tested on the board, build with the module picture (`25f4cc1b5`):
 
 - 40.5 MHz against a 40.5 MHz-only build of the same commit, both loaded alternately:
   instructiontiming, 30 + 30 runs, 150 opcodes and 4 mixes (mix means within 0.15 %; per-opcode
@@ -311,6 +321,13 @@ Tested on the board:
 - Switching: 10 minutes of switches at random intervals with a DMA pattern test and serial monitor
   traffic (about 530,000 switches, no error); a reset returns to 40.5 MHz (10 of 10).
 - From flash: the same set again, plus core switching to slot 1 and back (10 of 10).
+
+Build without the module picture (`e885bf3f3`), over JTAG and then from flash slot 0:
+instructiontiming mixes inside the earlier runs' ranges, BASIC loop 3.2034 / 2.4013 s (x1.3340),
+raster split positions as before, chip RAM 1 MB and attic 64 MB tests in both modes, DMA and SID
+audio pitch, SD card save and load in both modes, freezer 54 MHz entry and freeze slot, RESTORE
+taps, 10 resets from 54 MHz, switching soaks (10 and 5 minutes, no error), a 30-minute soak at
+54 MHz (FPGA 56.0 -> 59.3 C), and from flash 10 core switches to slot 1 and back.
 
 Not tested: the Luckfox target (builds 40.5 MHz only), real I2C devices (none on this board),
 a floppy drive, the buffered UARTs with a partner device, the J12 card at 54 MHz, Ethernet
@@ -365,23 +382,13 @@ netlist (slot 0 command, `K325T_PLACE` varied):
 | `Explore` | +0.002 / +0.032 ns | +6.169 | +0.381 | +1.337 |
 | `EarlyBlockPlacement` | +0.208 / +0.038 ns | +6.375 | +0.423 | +1.307 |
 
-Build with `EarlyBlockPlacement` (the command under "Commands"; Vivado 2025.2.1, 4 threads,
-27 minutes), sources of `e885bf3f3` (later commits change documentation and `src/version.sh`
-only), `VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3"`:
+The `EarlyBlockPlacement` build is the slot 0 bitstream of the known-good set (figures under
+"54 MHz CPU mode"). A pblock that keeps the 96 RAMB36 of the 384 KB chip RAM together did not
+raise the margin (three runs, +0.006 to +0.030 ns).
 
-| figure | value |
-|---|---|
-| LUT / FF (routed) | 71,927 / 52,015 |
-| block RAM (RAMB36 of 445) | 321.5 |
-| cpu54 / cpu40 setup slack | +0.208 ns / +6.375 ns (hold +0.038 ns) |
-| clock162 / clock81p setup slack | +0.423 ns / +1.307 ns |
-| configuration data | 7,283,252 bytes, md5 `5237d38eaaa010c16e8a27d713164bb7` |
-
-Two builds of this netlist (a placement run of the first synthesis and a full `make` with the pinned
-version string) gave byte-identical configuration data. A pblock that keeps the 96 RAMB36 of the
-384 KB chip RAM together did not raise the margin (three runs, +0.006 to +0.030 ns).
-
-Not tested on the board yet: this build without the module picture.
+On the board (Radxa CM3 with its own HDMI port in use): STATUS byte 51 reads `$80`; a `0x70`
+write is echoed in byte 59 and leaves the J11 picture unchanged (the build with the picture
+switches to the module's picture on the same write); bytes 60-71 read 0.
 
 ## SD buses
 
@@ -403,7 +410,9 @@ with bus 0: do not use them with a card in J12.
 - The utility menu needs OpenROM in chip RAM: after a ROM has run, opening it reloads slot 0
   from flash (a JTAG-loaded bitstream is replaced by the flash's slot 0).
 - Synthesis runs with `-no_timing_driven` (`vivado/qmtech-k325t-cm4_impl.tcl`); timing slack at
-  54 MHz is thin (54 MHz CPU mode).
+  54 MHz depends on the placement (54 MHz CPU mode).
+- Radxa target: J11 shows only the MEGA65; the module's Linux picture is on the module's own
+  HDMI port (or build with `K325T_LINUXFB=1`).
 
 ## Following upstream
 
