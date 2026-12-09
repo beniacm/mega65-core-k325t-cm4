@@ -102,7 +102,7 @@ def analyse(fn, mode):
     R = (19687500 / 37609 / 512) if mode == 'ntsc' else (75000 / 143 / 512)
     fc = 0.45                                         # cutoff in units of VERA's sample rate
     # the two files start at the same instant: output n is at VERA position p0 + n * R; fit p0 and gain
-    seg = range(len(y) - N - 2500, len(y) - N - 2000)
+    seg = range(len(y) - N - 2700, len(y) - N - 2200)
     def fit(p0):
         a = b = c = 0.0
         for n in seg:
@@ -123,8 +123,13 @@ def analyse(fn, mode):
         f = fit(p)
         if f and f[0] < best[0]:
             best = (f[0], f[1], p)
+    lo = best[2] - 0.05
+    for p in [lo + i * 0.0025 for i in range(41)]:
+        f = fit(p)
+        if f and f[0] < best[0]:
+            best = (f[0], f[1], p)
     _, g, p0 = best
-    idx = range(len(y) - N, len(y))
+    idx = range(len(y) - N - 200, len(y) - 200)        # VERA's stream must cover the interpolation
     e = []
     yy = []
     for n in idx:

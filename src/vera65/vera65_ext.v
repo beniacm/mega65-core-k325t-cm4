@@ -310,8 +310,11 @@ module vera65_ext #(
     function signed [15:0] sat16(input signed [20:0] v);
         sat16 = (v > 21'sd32767) ? 16'sd32767 : (v < -21'sd32768) ? -16'sd32768 : v[15:0];
     endfunction
-    wire signed [20:0] ml = ({{2{vcur_l[18]}}, vcur_l} + {{4{yrs_l[16]}}, yrs_l}) >>> 3;
-    wire signed [20:0] mr = ({{2{vcur_r[18]}}, vcur_r} + {{4{yrs_r[16]}}, yrs_r}) >>> 3;
+    // (signed operands throughout: a concatenation is unsigned and would make >>> a logical shift)
+    wire signed [20:0] vsum_l = $signed({{2{vcur_l[18]}}, vcur_l}) + $signed({{4{yrs_l[16]}}, yrs_l});
+    wire signed [20:0] vsum_r = $signed({{2{vcur_r[18]}}, vcur_r}) + $signed({{4{yrs_r[16]}}, yrs_r});
+    wire signed [20:0] ml = vsum_l >>> 3;
+    wire signed [20:0] mr = vsum_r >>> 3;
     always @(posedge clk25) begin
         mix_stb <= 1'b0;
         if (utick) begin
