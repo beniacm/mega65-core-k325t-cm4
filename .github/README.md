@@ -6,7 +6,7 @@ Linux module in the CM4 socket serves the SD card image, USB keyboard and pads, 
 monitor, Ethernet and RTC time to the FPGA over one SPI link. This is not an official MEGA65
 product. Upstream's own README is [`README.md`](../README.md); this file covers only the fork.
 
-- Base: upstream `development` at `289f1700f` (PR #985, 2026-11-27), merged into this branch.
+- Base: upstream `development` at `e60eea009` (2026-12-07), merged into this branch.
 - Branches: `qmtech-k325t-cm4` (default) and `radxacm3` point at the same commit; both targets
   build from it.
 - Companion repositories: the board harness
@@ -23,9 +23,11 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 | module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-09` | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
-The slot 0 bitstream is repeated bit for bit (same configuration data) by this command on this
-branch (Vivado 2025.2.1; the version pin works from commit `3572165cc` on, and the commits after
-`e885bf3f3` change only documentation and `src/version.sh`):
+The slot 0 bitstream is repeated bit for bit (same configuration data) by this command in a
+checkout of tag `rig-2026-12-09` (`git checkout rig-2026-12-09`; Vivado 2025.2.1). This branch
+additionally contains upstream `development` up to `e60eea009` (GHDL simulation and build-system
+changes, and one VHDL-93 form change in `sdcardio.vhdl`), so a build of the branch head differs
+from the flashed bitstream:
 
 ```
 VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
