@@ -15,6 +15,7 @@
 //            identical, no sound, no IRQ (also with VERA's IRQ pending)
 // Time unit u = 1/2400 of a 27 MHz period: clk27 2400, pixelclock 800, CPU 40.5 MHz 1600, clk25 2574.
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -28,7 +29,7 @@
 double sc_time_stamp() { return 0; }
 
 struct Op { int k; uint32_t a; uint8_t v; int expect; uint64_t n; };   // k: 0 W, 1 R, 2 idle clk25, 3 call
-enum { W_ = 0, R_ = 1, IDLE_ = 2, CALL_ = 3 };
+enum { W_ = 0, R_ = 1, IDLE_ = 2, CALL_ = 3, UNTILR_ = 4 };
 
 struct Bench {
     Vh2 *m;
@@ -68,6 +69,8 @@ struct Bench {
     void Wr(uint32_t a, uint8_t v) { ops.push_back({W_, a, v, -1, 0}); }
     void Rd(uint32_t a, int e = -1) { ops.push_back({R_, a, 0, e, 0}); }
     void idle(uint64_t n25_) { ops.push_back({IDLE_, 0, 0, -1, n25_}); }
+    uint64_t t0 = 0;                                   // set by mark_t0(); UNTILR waits until t0 + n clk25
+    void until_rel(uint64_t n25_) { ops.push_back({UNTILR_, 0, 0, -1, n25_}); }
     void call(std::function<void()> f) { calls.push_back(f); ops.push_back({CALL_, 0, 0, -1, calls.size() - 1}); }
     // VERA register n (0..31) and YM
     void VW(int r, uint8_t v) { Wr(0x7FFDF20 + r, v); }
@@ -136,6 +139,7 @@ struct Bench {
                 while (pc < ops.size()) {
                     Op o = ops[pc++];
                     if (o.k == IDLE_) { idle_until = t / P25 + o.n; break; }
+                    if (o.k == UNTILR_) { idle_until = t0 + o.n; break; }
                     if (o.k == CALL_) { calls[o.n](); continue; }
                     cur = o; tog ^= 1; des ^= 1; addr = o.a; p_we = (o.k == W_); p_wd = o.v; vis = 1; waiting = true; c0 = ncpu / 2;
                     if (on_issue) on_issue(o);
@@ -305,10 +309,6 @@ static int test_pause() {
                    o.expect, b.ops[b.pc].expect & 0xff, b.ops[b.pc + 1].expect & 0xff);
     };
     b.on_25 = [&]() {
-        uint64_t c = b.n25 / 2;
-        if (c >= 3344770 && c <= 3344830 || c >= 3345595 && c <= 3345612)
-            printf("  dbg clk25 %llu ce %d dbg %04x cpu_t %d px_t %d rdy %d rdata %02x gcnt %u\n", (unsigned long long)c, b.m->p_ce, b.m->p_dbg,
-                   b.m->cpu_req_toggle, b.m->px_req_toggle, b.m->cpu_rdy_toggle, b.m->cpu_rdata, b.m->p_gcnt);
         if (pce && !b.m->p_ce) last_stop_start = b.n25 / 2;
         if (!pce && b.m->p_ce) last_stop_end = b.n25 / 2;
         pce = b.m->p_ce;
@@ -341,25 +341,46 @@ static int test_pause() {
 }
 
 // --------------------------------------------------------------------------------------------- audio
-static int test_audio(bool pal, const char *out) {
+static int test_audio(bool pal, const char *out, const char *sig) {
+    // sig: tri1k (PSG triangle ~1 kHz), psglo (triangle ~220 Hz), psghi (triangle ~3.5 kHz), pcm (16-bit PCM sine ~1 kHz)
     Bench b(pal);
     b.m->enable_cpu = 1;
-    // PSG voice 0: triangle, 1 kHz-ish, volume 63, both channels
-    // freq word = f * 2^17 / (clk25 / 512)  -> 1000 Hz: 2684 at 48828 Hz
-    b.VW(0x05, 0x00); b.VW(0x00, 0xC0); b.VW(0x01, 0xF9); b.VW(0x02, 0x11);   // $1F9C0, incr 1
-    uint16_t fw = 2684;
-    b.VW(0x03, fw & 0xff); b.VW(0x03, fw >> 8); b.VW(0x03, 0xC0 | 63); b.VW(0x03, 0x80 | 63);   // triangle (wave 2) width 63
+    std::string sg = sig ? sig : "tri1k";
     b.Wr(0x7FFDF44, 16);
-    b.run_until_done(4 * FRAME25);      // lock + settle
+    const double secs = 2.0, vrate = pal ? 25174825.0 / 512 : 25126964.29 / 512;   // VERA samples per second (real time)
+    if (sg == "pcm") {
+        // 16-bit mono, rate 64 (half VERA's sample rate): fed by the CPU at exactly the consumption rate
+        b.VW(0x1B, 0x80 | 0x20 | 0x0F); b.VW(0x1C, 0);
+        const double prate = vrate / 2, f = 997.0;
+        uint64_t k = 0; auto smp = [&](uint64_t i) { return (int16_t)lround(16000.0 * sin(2 * M_PI * f * i / prate)); };
+        for (; k < 1024; k++) { int16_t v = smp(k); b.VW(0x1D, v & 0xff); b.VW(0x1D, (v >> 8) & 0xff); }
+        b.VW(0x1C, 64);
+        b.call([&b]() { b.t0 = b.t / b.P25; });
+        uint64_t total = (uint64_t)((secs + 0.2 + 4.0 * FRAME25 / 25174825.0) * prate);
+        for (int ms = 1; k < 1024 + total; ms++) {
+            b.until_rel((uint64_t)(ms * 25174.825));
+            uint64_t want = 1024 + (uint64_t)(ms * prate / 1000.0);
+            for (; k < want; k++) { int16_t v = smp(k); b.VW(0x1D, v & 0xff); b.VW(0x1D, (v >> 8) & 0xff); }
+        }
+    } else {
+        uint16_t fw = sg == "psglo" ? 590 : sg == "psghi" ? 9395 : 2684;   // f * 2^17 / 48828 (220 / 3500 / 1000 Hz)
+        b.VW(0x05, 0x00); b.VW(0x00, 0xC0); b.VW(0x01, 0xF9); b.VW(0x02, 0x11);   // $1F9C0, incr 1
+        b.VW(0x03, fw & 0xff); b.VW(0x03, fw >> 8); b.VW(0x03, 0xC0 | 63); b.VW(0x03, 0x80 | 63);   // triangle, width 63
+    }
+    b.run25(4 * FRAME25);      // lock + settle (the CPU keeps feeding the PCM FIFO)
     FILE *f = fopen(out, "w");
-    FILE *fm = fopen((std::string(out) + ".mix").c_str(), "w");   // the mixer's output (clk25, before the CPU-side FIFO)
-    uint64_t n = 0;
+    FILE *fr = fopen((std::string(out) + ".raw").c_str(), "w");   // VERA's own samples (its time base)
+    uint64_t n = 0, nr = 0; uint32_t pg = b.m->p_gcnt;
     b.on_sample = [&]() { if (f) fprintf(f, "%d\n", (int)b.m->aud_l); n++; };
-    b.on_25 = [&]() { if (b.m->p_mix_stb && fm) fprintf(fm, "%d\n", (int)(int16_t)b.m->p_mix_l); };
-    b.run25((uint64_t)(2.0 * 25174825.0));
+    b.on_25 = [&]() {
+        uint32_t g = b.m->p_gcnt; bool gated_edge = g != pg; pg = g;
+        if (gated_edge && b.m->p_astb && fr) { fprintf(fr, "%d\n", (int)b.m->p_vraw_l); nr++; }
+    };
+    b.run25((uint64_t)(secs * 25174825.0));
     if (f) fclose(f);
-    if (fm) fclose(fm);
-    printf("audio %s: %llu samples written to %s, locked %d\n", pal ? "PAL" : "NTSC", (unsigned long long)n, out, b.m->p_locked);
+    if (fr) fclose(fr);
+    printf("audio %s %s: %llu output samples, %llu VERA samples written to %s(.raw), locked %d, CPU ops left %zu\n", pal ? "PAL" : "NTSC",
+           sg.c_str(), (unsigned long long)n, (unsigned long long)nr, out, b.m->p_locked, b.ops.size() - b.pc);
     return 0;
 }
 
@@ -445,7 +466,7 @@ int main(int argc, char **argv) {
     else if (t == "lock") { f += test_lock(false, false); f += test_lock(true, false); }
     else if (t == "picture") { f += test_picture(false); f += test_picture(true); }
     else if (t == "pause") f = test_pause();
-    else if (t == "audio") f = test_audio(argc > 2 && !strcmp(argv[2], "pal"), argc > 3 ? argv[3] : "audio.txt");
+    else if (t == "audio") f = test_audio(argc > 2 && !strcmp(argv[2], "pal"), argc > 3 ? argv[3] : "audio.txt", argc > 4 ? argv[4] : "tri1k");
     else if (t == "ym") f = test_ym();
     else if (t == "off") f = test_off();
     printf("H2 %s %s\n", t.c_str(), f ? "FAIL" : "PASS");
