@@ -23,11 +23,11 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 | module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-09` | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
-The slot 0 bitstream is repeated bit for bit (same configuration data) by this command in a
-checkout of tag `rig-2026-12-09` (`git checkout rig-2026-12-09`; Vivado 2025.2.1). This branch
-additionally contains upstream `development` up to `e60eea009` (GHDL simulation and build-system
-changes, and one VHDL-93 form change in `sdcardio.vhdl`), so a build of the branch head differs
-from the flashed bitstream:
+The slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
+checkout of tag `rig-2026-12-09` or of this branch (Vivado 2025.2.1). The branch additionally
+contains upstream `development` up to `e60eea009` (GHDL simulation and build-system changes, and
+one VHDL-93 form change in `sdcardio.vhdl`); with the version string pinned as below, its head
+gives the same configuration data as the tag:
 
 ```
 VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
