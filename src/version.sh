@@ -34,6 +34,11 @@ if [[ -n $JENKINS_SERVER_COOKIE ]]; then
 else
   branch=`git rev-parse --abbrev-ref HEAD`
 fi
+# Reproducible build: VERSION_PIN="branch,YYYYMMDD.HH,commit" (commit: at least 8 hex digits) replaces
+# the branch, date / hour and commit that are otherwise taken from git and the clock.
+if [[ -n $VERSION_PIN ]]; then
+  IFS=, read -r branch pin_datetime pin_commit <<< "$VERSION_PIN"
+fi
 freeze_branch=$(shorten_name $branch)
 #echo ${branch}
 #
@@ -57,12 +62,17 @@ commit_id=`git describe --always --abbrev=7 --dirty=~ --exclude="*"`
 commit_id_no_dirt=`git describe --always --abbrev=7 --exclude="*"`
 version32=`git describe --always --abbrev=8 --exclude="*"`
 datestamp=$(expr $(expr $(date +%Y) - 2020) \* 366 + `date +%j`)
+if [[ -n $VERSION_PIN ]]; then
+  commit_id=${pin_commit:0:7}; commit_id_no_dirt=$commit_id; version32=${pin_commit:0:8}
+  datestamp=$(expr $(expr ${pin_datetime:0:4} - 2020) \* 366 + $(date -d ${pin_datetime:0:8} +%j))
+fi
 
 
 # ###############################
 # get timestamp
 #
 datetime=`date +%Y%m%d.%H`
+[[ -n $VERSION_PIN ]] && datetime=$pin_datetime
 
 
 # ###############################
