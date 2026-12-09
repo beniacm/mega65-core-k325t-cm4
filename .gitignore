@@ -101,6 +101,7 @@ src/tools/pngprepare/pngprepare
 src/tools/utilpacker/utilpacker
 src/tools/hyppotest
 src/tools/merge-issue
+src/tools/mkdriverom
 cpu_test
 
 # outputs
@@ -160,3 +161,9 @@ src/vhdl/shadowram-no-attic.vhdl
 src/vhdl/shadowram-attic.vhdl
 src/vhdl/shadowram-k325t-lo.vhdl
 src/vhdl/shadowram-k325t-lo.setting
+
+# GHDL full-system simulation artifacts
+build/ghdl-local/
+build/ghdl-bundled/
+build/ghdl-rom/
+

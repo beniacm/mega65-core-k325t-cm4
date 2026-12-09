@@ -88,12 +88,19 @@ endif
 ifdef USE_LOCAL_GHDL
 	# use locally installed binary (requires 'ghdl' to be in the $PATH)
 	GHDL=	ghdl
+	# locate VITAL library for GHDL simulation
+	GHDL_VITAL_SRC=$(shell ghdl --vpi-library-dir)/ghdl/src/vital95
 	GHDL_DEPEND=
+	GHDL_VARIANT=local
 else
 	# use the binary built from the submodule
 	GHDL=	ghdl/ghdl_mcode
+	# Local VITAL library for GHDL simulation.
+	GHDL_VITAL_SRC= ghdl/libraries/vital95
 	GHDL_DEPEND=$(GHDL)
+	GHDL_VARIANT=bundled
 endif
+
 
 NVC=	nvc
 
@@ -158,7 +165,6 @@ TOOLS=	$(TOOLDIR)/etherhyppo/etherhyppo \
 	$(TOOLDIR)/hotpatch/hotpatch \
 	$(TOOLDIR)/hyppotest \
 	$(TOOLDIR)/monitor_load \
-	$(TOOLDIR)/mega65_ftp \
 	$(TOOLDIR)/monitor_save \
 	$(TOOLDIR)/on_screen_keyboard_gen \
 	$(TOOLDIR)/pngprepare/pngprepare \
@@ -246,7 +252,7 @@ $(CBMCONVERT): FORCE
 
 $(MEGA65LIBCLIB):
 	$(SUBMODULEUPDATE)
-	make -C src/mega65-libc all
+	make -C src/mega65-libc USE_LOCAL_CC65=$(USE_LOCAL_CC65) all
 	make -C src/mega65-libc clean
 
 cc65/bin/cc65: cc65/bin/cc65
@@ -308,6 +314,7 @@ SIDVHDL=		$(VHDLSRCDIR)/sid_coeffs.vhdl \
 			$(VHDLSRCDIR)/sid_tables.vhdl \
 			$(VHDLSRCDIR)/ghdl_8580_voice_stub.vhdl \
 			$(VHDLSRCDIR)/sid_6581.vhdl \
+			$(VHDLSRCDIR)/multisid.vhdl \
 
 
 CPUVHDL=		$(VHDLSRCDIR)/multiply32.vhdl \
@@ -468,7 +475,7 @@ NEXYSVHDL=		$(VHDLSRCDIR)/slowram.vhdl \
 SIMULATIONVHDL=		$(SUPPORTVHDL) \
 			$(VHDLSRCDIR)/gen_utils.vhdl \
 			$(VHDLSRCDIR)/conversions.vhdl \
-			$(VHDLSRCDIR)/s27kl0641-pgs-modified.vhd \
+			$(VHDLSRCDIR)/s27kl0641.vhdl \
 			$(VHDLSRCDIR)/fake_expansion_port.vhdl \
 			$(VHDLSRCDIR)/fake_sdcard.vhdl \
 			$(VHDLSRCDIR)/fake_reconfig.vhdl \
@@ -476,7 +483,9 @@ SIMULATIONVHDL=		$(SUPPORTVHDL) \
 			$(VHDLSRCDIR)/dummy_uart_monitor.vhdl \
 			$(MFMVHDL) \
 			$(M65VHDL) \
-			$(VHDLSRCDIR)/cpu_test.vhdl
+			$(VHDLSRCDIR)/cpu_test.vhdl \
+			$(VHDLSRCDIR)/sector_buffer.vhdl \
+			$(VHDLSRCDIR)/qspi_flash_s25flxxxs.vhdl
 
 NOCPUSIMULATIONVHDL=	$(VHDLSRCDIR)/cpu_test.vhdl \
 			$(VHDLSRCDIR)/fake_expansion_port.vhdl \
@@ -511,18 +520,111 @@ OPL3VERILOG=		$(VERILOGSRCDIR)/calc_phase_inc.v \
 			$(VERILOGSRCDIR)/tremolo.v \
 			$(VERILOGSRCDIR)/vibrato.v
 
+# GHDL mcode simulation options
+# Retain VHDL-93 compatibility with the existing core,
+# avoiding conflicts with legacy debugtools functions.
+GHDL_SIM_FLAGS ?= --std=93 -fsynopsys -frelaxed
+
+# Keep this variable even when empty: it allows CI/Jenkins to set
+# --stop-time=1us for smoke tests while preserving the default
+# unbounded interactive simulation.
+# Example: make simulate GHDL_SIM_RUN_FLAGS=--stop-time=1us
+# For faster simulation, IEEE assertions can optionally be suppressed
+# by adding --ieee-asserts=disable (this hides potentially useful warnings).
+GHDL_SIM_RUN_FLAGS ?=
+
+GHDL_VITAL_DIR = build/ghdl-$(GHDL_VARIANT)/vital
+GHDL_VITAL_FILES = \
+	$(GHDL_VITAL_SRC)/vital_timing.vhdl \
+	$(GHDL_VITAL_SRC)/vital_timing-body.vhdl \
+	$(GHDL_VITAL_SRC)/vital_primitives.vhdl \
+	$(GHDL_VITAL_SRC)/vital_primitives-body.vhdl
+
+$(GHDL_VITAL_DIR)/vital-obj93.cf: $(GHDL_VITAL_FILES) $(GHDL_DEPEND)
+	mkdir -p $(GHDL_VITAL_DIR)
+	cp $(GHDL_VITAL_FILES) $(GHDL_VITAL_DIR)/
+	# Adapt the copied VITAL sources to reference their own library
+	# via WORK instead of IEEE, without modifying the GHDL submodule.
+	sed -i 's/IEEE\.VITAL_Timing/WORK.VITAL_Timing/I' \
+		$(GHDL_VITAL_DIR)/vital_primitives.vhdl
+	$(GHDL) -a $(GHDL_SIM_FLAGS) \
+		--work=vital --workdir=$(GHDL_VITAL_DIR) \
+		$(GHDL_VITAL_DIR)/vital_timing.vhdl \
+		$(GHDL_VITAL_DIR)/vital_timing-body.vhdl \
+		$(GHDL_VITAL_DIR)/vital_primitives.vhdl \
+		$(GHDL_VITAL_DIR)/vital_primitives-body.vhdl
+
+# Dummy 1541 firmware for general GHDL simulation only.
+# Not suitable for functional IEC testing or FPGA builds.
+GHDL_ROM_DIR = build/ghdl-rom
+GHDL_DUMMY_ROM = $(GHDL_ROM_DIR)/driverom1541.vhdl
+
+$(GHDL_ROM_DIR)/dummy1541.bin:
+	mkdir -p $(GHDL_ROM_DIR)
+	python3 -c 'r = bytearray([0xea]*16384); r[:3] = bytes([0x4c,0,0xc0]); r[0x3ffa:] = bytes([0,0xc0]*3); open("$@", "wb").write(r)'
+
+$(GHDL_DUMMY_ROM): $(GHDL_ROM_DIR)/dummy1541.bin $(TOOLDIR)/mkdriverom
+	$(TOOLDIR)/mkdriverom $< > $@
+
+# Provide an empty HyperRAM preload file if none exists.
+$(GHDL_ROM_DIR)/s27kl0641.mem:
+	touch $@
+
+GHDL_SIMULATIONVHDL = \
+	$(SIMULATIONVHDL) \
+	$(GHDL_DUMMY_ROM)
+
+GHDL_WORK_DIR = build/ghdl-$(GHDL_VARIANT)/work
 
 # GHDL with mcode backend
 # If unisim errors happen, you need to do something like this first:
 #   ghdl -i --work=unisim /opt/Xilinx/Vivado/2019.2/ids_lite/ISE/vhdl/src/unisims/*.vhd
 #   ghdl -i --work=unisim /opt/Xilinx/Vivado/2019.2/ids_lite/ISE/vhdl/src/unisims/primitive/*.vhd
-simulate:	$(GHDL_DEPEND) $(SIMULATIONVHDL) $(ASSETS)/synthesised-60ns.dat
+simulate: $(GHDL_DEPEND) $(GHDL_SIMULATIONVHDL) \
+		$(ASSETS)/synthesised-60ns.dat \
+		$(GHDL_VITAL_DIR)/vital-obj93.cf \
+		$(GHDL_ROM_DIR)/s27kl0641.mem
 	$(info =============================================================)
 	$(info ~~~~~~~~~~~~~~~~> Making: $@)
-	$(GHDL) -i -fsynopsys --work=unisim src/vhdl/my_vcomponents.vhdl src/vhdl/my_bufg.vhdl
-	$(GHDL) -i -fsynopsys $(SIMULATIONVHDL)
-	$(GHDL) -m -fsynopsys cpu_test
-	$(GHDL) -r cpu_test # --assert-level=warning
+	mkdir -p $(GHDL_WORK_DIR)
+	$(GHDL) -i $(GHDL_SIM_FLAGS) \
+		--work=unisim --workdir=$(GHDL_WORK_DIR) \
+		src/vhdl/my_vcomponents.vhdl src/vhdl/my_bufg.vhdl
+	$(GHDL) -i $(GHDL_SIM_FLAGS) \
+		--workdir=$(GHDL_WORK_DIR) \
+		-P$(GHDL_WORK_DIR) -P$(GHDL_VITAL_DIR) \
+		$(GHDL_SIMULATIONVHDL)
+	$(GHDL) -m $(GHDL_SIM_FLAGS) \
+		--workdir=$(GHDL_WORK_DIR) \
+		-P$(GHDL_WORK_DIR) -P$(GHDL_VITAL_DIR) cpu_test
+	$(GHDL) -r $(GHDL_SIM_FLAGS) \
+		--workdir=$(GHDL_WORK_DIR) \
+		-P$(GHDL_WORK_DIR) -P$(GHDL_VITAL_DIR) \
+		cpu_test $(GHDL_SIM_RUN_FLAGS)
+
+.PHONY: simulate-smoke
+
+GHDL_SMOKE_TIMEOUT ?= 10m
+
+# Check that the full-system simulation can successfully run for 1us.
+simulate-smoke:
+	$(call mbuild_header,$@)
+	@echo "Running GHDL smoke test (timeout: $(GHDL_SMOKE_TIMEOUT))..."
+	@timeout -k 10s $(GHDL_SMOKE_TIMEOUT) $(MAKE) simulate \
+		GHDL_SIM_RUN_FLAGS=--stop-time=1us \
+		> $(BINDIR)/ghdl-smoke.log 2>&1 || \
+		{ rc=$$?; tail -n 100 $(BINDIR)/ghdl-smoke.log; \
+		  if [ $$rc -eq 124 ]; then \
+		    echo "ERROR: GHDL smoke test timed out after $(GHDL_SMOKE_TIMEOUT)" >&2; \
+		  else \
+		    echo "ERROR: GHDL smoke test failed (exit $$rc)" >&2; \
+		  fi; \
+		  exit $$rc; }
+	@cp $(BINDIR)/ghdl-smoke.log $(BINDIR)/ghdl-smoke-`cat $(SRCDIR)/version.txt`.log
+	@tail -n 20 $(BINDIR)/ghdl-smoke.log
+	@grep -qF 'simulation stopped by --stop-time @1us' $(BINDIR)/ghdl-smoke.log || \
+		{ echo "ERROR: GHDL smoke test did not reach 1us" >&2; exit 1; }
+	@echo "GHDL smoke test PASSED"
 
 UNISIM_VHDL=/opt/Xilinx/Vivado/2019.2/ids_lite/ISE/vhdl/src/unisims/*.vhd /opt/Xilinx/Vivado/2019.2/ids_lite/ISE/vhdl/src/unisims/primitive/*.vhd
 
@@ -1300,18 +1402,6 @@ $(BINDIR)/ftphelper.bin:	$(OPHIS_DEPEND) src/ftphelper.a65
 
 $(TOOLDIR)/ftphelper.c:	$(BINDIR)/ftphelper.bin $(TOOLDIR)/bin2c
 	$(TOOLDIR)/bin2c $(BINDIR)/ftphelper.bin helperroutine $(TOOLDIR)/ftphelper.c
-
-$(TOOLDIR)/mega65_ftp:	$(TOOLDIR)/mega65_ftp.c Makefile $(TOOLDIR)/ftphelper.c
-	$(CC) $(COPT) -o $(TOOLDIR)/mega65_ftp $(TOOLDIR)/mega65_ftp.c $(TOOLDIR)/ftphelper.c -lreadline
-
-$(TOOLDIR)/bitinfo:	$(TOOLDIR)/bitinfo.c Makefile 
-	$(CC) $(COPT) -g -Wall -o $(TOOLDIR)/bitinfo $(TOOLDIR)/bitinfo.c
-
-$(TOOLDIR)/bit2core:	$(TOOLDIR)/bit2core.c Makefile 
-	$(CC) $(COPT) -g -Wall -o $(TOOLDIR)/bit2core $(TOOLDIR)/bit2core.c
-
-$(TOOLDIR)/bit2mcs:	$(TOOLDIR)/bit2mcs.c Makefile
-	$(CC) $(COPT) -g -Wall -o $(TOOLDIR)/bit2mcs $(TOOLDIR)/bit2mcs.c
 
 $(TOOLDIR)/monitor_save:	$(TOOLDIR)/monitor_save.c Makefile
 	$(CC) $(COPT) -o $(TOOLDIR)/monitor_save $(TOOLDIR)/monitor_save.c
