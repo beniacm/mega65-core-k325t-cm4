@@ -159,3 +159,9 @@ set_disable_timing -to O [get_timing_arcs -of_objects $trng_cells]
 ## multisid: reset_buffer (one register) resets ~2,400 SID registers spread over the device; at a
 ## 54 MHz CPU clock its net alone took ~17.8 ns.  Let synthesis replicate the register (logic unchanged).
 set_property MAX_FANOUT 64 [get_cells -quiet -hier -filter {NAME =~ *multisid/reset_buffer_reg}]
+
+## VERA-compatible extension (src/vera65): its clock (vera25_mmcm CLKOUT0, 3600/143 MHz, and the BUFGCE copy
+## that VERA runs on) is asynchronous to every other clock.  Every crossing is synchronised: request /
+## acknowledge toggles through two ASYNC_REG flip-flops with their payload held until used, Gray-coded FIFO
+## pointers, quasi-static registers (enable, picture mode, level) behind two flip-flops.
+set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins vera25_mmcm/CLKOUT0]]

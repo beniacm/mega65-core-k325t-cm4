@@ -282,7 +282,51 @@ set files [list \
  "[file normalize "$origin_dir/src/verilog/tremolo.v"]"\
  "[file normalize "$origin_dir/src/verilog/vibrato.v"]"\
  "[file normalize "$origin_dir/src/verilog/dualshock_controller.v"]"\
- "[file normalize "$origin_dir/src/verilog/controller_ds2.v"]"
+ "[file normalize "$origin_dir/src/verilog/controller_ds2.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_ext.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_bus.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_ym.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_rs.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_gate.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_fir_ym_rom.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_fir_vera_rom.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/addr_data.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/audio/audio.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/audio/audio_fifo.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/audio/dacif.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/audio/pcm.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/audio/psg.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/dpram.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/composer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/layer_line_buffer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/layer_renderer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/sprite_line_buffer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/sprite_renderer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/main_ram.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/mult_accum.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/palette_ram.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/reset_sync.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/spi/spictrl.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/sprite_ram.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/top.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_composite.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_coslut.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_mult_u8xu8_pair.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_sinlut.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_vga.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera/rtl/vram_if.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_acc.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_eg.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_lfo.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_noise.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_op.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_pg.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_primitives.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_reg.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_timer.v"]"\
+ "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_timinggen.v"]"
 ]
 set imported_files [add_files -fileset sources_1 $files]
 

@@ -242,6 +242,8 @@ entity machine is
          kbd_valid : in std_logic := '0';
          -- K325T clock switch: the CPU clock select (BUFGMUX_CTRL S; 0 = cpu_frequency, 1 = fast)
          cpu_fast : out std_logic := '0';
+         -- K325T: XCTL2 bit 2 ($FFD71F1.2, soft_rtc) = the VERA-compatible extension on (board top)
+         vera_enable : out std_logic := '0';
 
         fa_left_drain_n : out std_logic;
         fa_right_drain_n : out std_logic;
@@ -928,6 +930,7 @@ begin
 
   lcd_dataenable <= lcd_dataenable_internal;
   hdmi_dataenable <= hdmi_dataenable_internal;
+  vera_enable <= xctl2(2);
 
   xcounter_viciv_u <= to_unsigned(xcounter_viciv,12);
   ycounter_viciv_u <= to_unsigned(ycounter_viciv,12);

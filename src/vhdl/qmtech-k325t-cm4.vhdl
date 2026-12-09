@@ -198,6 +198,16 @@ architecture Behavioral of container is
     return 4;
   end function;
   constant AUD_W_LO             : integer := aud_w(clk_switch, 16);
+  -- 20-bit signed sum with saturation (a + 0 = a)
+  function sat_add20(a, b : std_logic_vector(19 downto 0)) return std_logic_vector is
+    variable s : signed(20 downto 0);
+  begin
+    s := resize(signed(a), 21) + resize(signed(b), 21);
+    if s > to_signed(524287, 21) then return std_logic_vector(to_signed(524287, 20));
+    elsif s < to_signed(-524288, 21) then return std_logic_vector(to_signed(-524288, 20));
+    end if;
+    return std_logic_vector(s(19 downto 0));
+  end function;
   constant AUD_W_HI             : integer := aud_w(clk_switch, 12);
   signal cpu_fast               : std_logic := '0';   -- clock select (machine): 1 = cpu_hz, 0 = CPU_HZ_LO
   signal clock_lo_u, clock_hi_u : std_logic;          -- MMCM outputs: CPU clock after reset / turbo
@@ -366,6 +376,46 @@ architecture Behavioral of container is
   signal cart_io2  : std_logic             := 'Z';
   signal cart_a    : unsigned(15 downto 0) := (others => 'Z');
 
+  -- VERA-compatible extension (src/vera65/vera65_ext.v): VERA video + sound and a YM2151 next to
+  -- the VIC-IV, off after every reset, on with XCTL2 bit 2 ($FFD71F1.2).  Registers $DF20-$DF4F
+  -- (slow-device addresses $7FFDF20-$7FFDF4F, claimed here only while enabled).
+  signal vera_enable      : std_logic;
+  signal clk25_fb, clk25_u, clk25 : std_logic;   -- 3600/143 MHz = 27 MHz x 400/429
+  signal sd_req_toggle    : std_logic;            -- slow_devices' view of the CPU's request
+  signal sd_ready_toggle  : std_logic;
+  signal sd_rdata         : unsigned(7 downto 0);
+  signal cpu_ready_toggle : std_logic;
+  signal cpu_rdata        : std_logic_vector(7 downto 0);
+  signal m_de, m_hs, m_vs : std_logic;            -- the picture to show (VIC-IV or VERA)
+  signal m_r, m_g, m_b    : std_logic_vector(7 downto 0);
+  signal vera_aud_l, vera_aud_r : std_logic_vector(19 downto 0);
+  signal audio_left_sum, audio_right_sum : std_logic_vector(19 downto 0);
+  signal vera_irq_n       : std_logic;
+
+  component vera65_ext is
+    port (
+      clk_px, clk25_mmcm, clk25, clk27, clk_cpu : in std_logic;
+      enable_cpu, reset_n_cpu : in std_logic;
+      cpu_req_toggle : in std_logic;
+      cpu_req_addr   : in std_logic_vector(27 downto 0);
+      px_req_toggle, px_req_write : in std_logic;
+      px_req_addr    : in std_logic_vector(27 downto 0);
+      px_req_wdata   : in std_logic_vector(7 downto 0);
+      sd_req_toggle  : out std_logic;
+      sd_rdy_toggle  : in std_logic;
+      sd_rdata       : in std_logic_vector(7 downto 0);
+      cpu_rdy_toggle : out std_logic;
+      cpu_rdata      : out std_logic_vector(7 downto 0);
+      vin_de, vin_hs, vin_vs : in std_logic;
+      vin_r, vin_g, vin_b    : in std_logic_vector(7 downto 0);
+      vout_de, vout_hs, vout_vs : out std_logic;
+      vout_r, vout_g, vout_b    : out std_logic_vector(7 downto 0);
+      sample_toggle  : in std_logic;
+      aud_l, aud_r   : out std_logic_vector(19 downto 0);
+      irq_n          : out std_logic
+    );
+  end component;
+
   -- Verilog module (src/verilog/controller_ds2.v).
   component controller_ds2 is
     generic (FREQ : integer := 21600000; FREQ_FAST : integer := 21600000);
@@ -433,6 +483,40 @@ begin
   cpuclk_mux : if clk_switch generate
     cpuclk_bufgmux : BUFGMUX_CTRL port map (I0 => clock_lo_u, I1 => clock_hi_u, S => cpu_fast, O => cpuclock);
   end generate;
+
+  -- VERA-compatible extension clock: 50 MHz (clock50, the board oscillator's exact copy) x 18 / 35.75
+  -- = 3600/143 MHz = 25.1748 MHz = 27 MHz x 400/429 (VCO 900 MHz): 800 of its cycles are exactly one
+  -- MEGA65 raster line (858 x 27 MHz).  clk25_u also feeds vera65_ext's BUFGCE (VERA's stoppable clock).
+  vera25_mmcm : MMCME2_ADV
+    generic map (
+      BANDWIDTH => "OPTIMIZED", COMPENSATION => "INTERNAL", STARTUP_WAIT => FALSE,
+      CLKIN1_PERIOD => 20.000, DIVCLK_DIVIDE => 1, CLKFBOUT_MULT_F => 18.000,
+      CLKOUT0_DIVIDE_F => 35.750, CLKOUT0_PHASE => 0.000, CLKOUT0_DUTY_CYCLE => 0.500,
+      REF_JITTER1 => 0.010)
+    port map (
+      CLKFBOUT => clk25_fb, CLKFBIN => clk25_fb, CLKOUT0 => clk25_u,
+      CLKIN1 => clock50, CLKIN2 => '0', CLKINSEL => '1',
+      DADDR => (others => '0'), DCLK => '0', DEN => '0', DI => (others => '0'), DWE => '0',
+      PSCLK => '0', PSEN => '0', PSINCDEC => '0', PWRDWN => '0', RST => '0');
+  vera25_bufg : BUFG port map (I => clk25_u, O => clk25);
+
+  vera0 : vera65_ext
+    port map (
+      clk_px => pixelclock, clk25_mmcm => clk25_u, clk25 => clk25, clk27 => clock27, clk_cpu => cpuclock,
+      enable_cpu => vera_enable, reset_n_cpu => reset_out,
+      cpu_req_toggle => slow_access_request_toggle, cpu_req_addr => std_logic_vector(slow_access_address),
+      px_req_toggle => slow_req_toggle_px, px_req_write => slow_write_px,
+      px_req_addr => std_logic_vector(slow_address_px), px_req_wdata => std_logic_vector(slow_wdata_px),
+      sd_req_toggle => sd_req_toggle, sd_rdy_toggle => sd_ready_toggle, sd_rdata => std_logic_vector(sd_rdata),
+      cpu_rdy_toggle => cpu_ready_toggle, cpu_rdata => cpu_rdata,
+      vin_de => hdmi_dataenable, vin_hs => v_hdmi_hsync, vin_vs => v_vsync,
+      vin_r => std_logic_vector(v_red), vin_g => std_logic_vector(v_green), vin_b => std_logic_vector(v_blue),
+      vout_de => m_de, vout_hs => m_hs, vout_vs => m_vs, vout_r => m_r, vout_g => m_g, vout_b => m_b,
+      sample_toggle => sample_ready_toggle, aud_l => vera_aud_l, aud_r => vera_aud_r,
+      irq_n => vera_irq_n);
+  irq <= vera_irq_n;
+  slow_access_ready_toggle <= cpu_ready_toggle;
+  slow_access_rdata        <= unsigned(cpu_rdata);
 
   -- Explicit global buffers: clock200 feeds the MIG's IDELAYCTRL (must be a BUFG,
   -- DRC PLIDC-9) and the Ethernet MAC; clock50 is the MAC/eth_vphy RMII clock.
@@ -540,8 +624,8 @@ begin
         bt_clk => bt_clk_b, bt_d => bt_d,
         clk27 => clock27, show_linux => video_sel(0), cap_rise => video_sel(1), cap_uv => video_sel(2), diag => video_diag,
         diag2 => video_diag2,
-        in_de => hdmi_dataenable, in_hs => v_hdmi_hsync, in_vs => v_vsync,
-        in_r => v_red, in_g => v_green, in_b => v_blue,
+        in_de => m_de, in_hs => m_hs, in_vs => m_vs,
+        in_r => unsigned(m_r), in_g => unsigned(m_g), in_b => unsigned(m_b),
         out_de => lf_de, out_hs => lf_hs, out_vs => lf_vs,
         out_r => lf_r, out_g => lf_g, out_b => lf_b,
         linux_locked => open);
@@ -553,8 +637,8 @@ begin
     process (clock27) is
     begin
       if rising_edge(clock27) then
-        lf_de <= hdmi_dataenable; lf_hs <= v_hdmi_hsync; lf_vs <= v_vsync;
-        lf_r  <= v_red;           lf_g  <= v_green;      lf_b  <= v_blue;
+        lf_de <= m_de;            lf_hs <= m_hs;         lf_vs <= m_vs;
+        lf_r  <= unsigned(m_r);   lf_g  <= unsigned(m_g); lf_b  <= unsigned(m_b);
       end if;
     end process;
     video_diag  <= (others => '0');
@@ -736,12 +820,12 @@ begin
       reset                => reset_out,
       sector_buffer_mapped => sector_buffer_mapped,
 
-      slow_access_request_toggle => slow_req_toggle_px,
-      slow_access_ready_toggle   => slow_access_ready_toggle,
+      slow_access_request_toggle => sd_req_toggle,       -- = slow_req_toggle_px while the extension was never on
+      slow_access_ready_toggle   => sd_ready_toggle,
       slow_access_write          => slow_write_px,
       slow_access_address        => slow_address_px,
       slow_access_wdata          => slow_wdata_px,
-      slow_access_rdata          => slow_access_rdata,
+      slow_access_rdata          => sd_rdata,
 
       expansionram_read              => expansionram_read,
       expansionram_write             => expansionram_write,
@@ -853,6 +937,7 @@ begin
       bridge_pots   => rk_pots,                    -- 1351 mouse / paddles via the Rockchip
       kbd_valid     => rk_input_valid,             -- HYPPO waits for the Rockchip's key state
       cpu_fast      => cpu_fast,                   -- clock switch: BUFGMUX_CTRL select
+      vera_enable   => vera_enable,                -- XCTL2 bit 2: VERA-compatible extension on
 
       -- SD bus 0: the Rockchip's card image (sd_emu); bus 1: the J12 Pmod card.
       cs_bo  => sd_cs_int,
@@ -988,8 +1073,11 @@ begin
   sd_dat1 <= '1';
   sd_dat2 <= '1';
 
-  h_audio_right <= audio_right when portp_drive(7) = '0' else ((not audio_right(19)) & audio_right(18 downto 0));
-  h_audio_left  <= audio_left  when portp_drive(7) = '0' else ((not audio_left (19)) & audio_left (18 downto 0));
+  -- the VERA-compatible extension's sound (0 while it is off: the sum is audio_left / _right itself)
+  audio_left_sum  <= sat_add20(audio_left,  vera_aud_l);
+  audio_right_sum <= sat_add20(audio_right, vera_aud_r);
+  h_audio_right <= audio_right_sum when portp_drive(7) = '0' else ((not audio_right_sum(19)) & audio_right_sum(18 downto 0));
+  h_audio_left  <= audio_left_sum  when portp_drive(7) = '0' else ((not audio_left_sum (19)) & audio_left_sum (18 downto 0));
 
   -- LED2: heartbeat, LED3: SYSCTL LED bit, LED4: DDR3 calibrated (attic RAM up).
   led(0) <= heartbeat(24);
