@@ -573,8 +573,8 @@ static int test_spi() {
 // ---------------------------------------------------------------------------------------------
 static int test_offread() {
     int fails = 0;
-    for (int tr = 0; tr < 8; tr++) {
-        bool c54 = tr & 1; int n = tr < 6 ? 4 + 4 * tr : (tr == 6 ? 93 : 317);    // long streams: 3 + n = 96 / 320 queued entries
+    for (int tr = 0; tr < 10; tr++) {
+        bool c54 = tr & 1; int n = tr < 8 ? 4 + 4 * tr : (tr == 8 ? 93 : 317);    // 8, 9: long streams, 3 + n = 96 / 320 queue entries
         Sim b(tr >= 4, c54, 1000 + 131 * tr);
         b.dma = true;
         Prog p;
@@ -605,7 +605,7 @@ static int test_offread() {
                st1 & 0xff, st2 & 0xff, (unsigned long long)tacts_after_off, ok ? "PASS" : "FAIL");
         if (!ok) fails++;
     }
-    printf("offread -> %s (%d of 8 trials failed)\n", fails ? "FAIL" : "PASS", fails);
+    printf("offread -> %s (%d of 10 trials failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }
 
