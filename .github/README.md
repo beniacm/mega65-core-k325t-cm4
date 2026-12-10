@@ -18,22 +18,22 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch, no module picture | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-09`; built at `e885bf3f3`; configuration data 7,283,252 bytes, md5 `5237d38eaaa010c16e8a27d713164bb7` | flash slot 0 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch, no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-11`; built at `5ba87f7cf`; configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab` | flash slot 0 |
 | patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
 | module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-09` | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
 The slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
-checkout of tag `rig-2026-12-09` or of this branch (Vivado 2025.2.1). The branch additionally
-contains upstream `development` up to `e60eea009` (GHDL simulation and build-system changes, and
-one VHDL-93 form change in `sdcardio.vhdl`); with the version string pinned as below, its head
-gives the same configuration data as the tag:
+checkout of tag `rig-2026-12-11` or of this branch (Vivado 2025.2.1). In a git worktree (where
+`.git` is a file) add `--eval=".git/HEAD: ;"` to the `make` options.
 
 ```
-VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
-     K325T_IMPL=extratiming K325T_PLACE=EarlyBlockPlacement K325T_THREADS=4 \
+VERSION_PIN="k325t-vera-turbo,20261210.20,5ba87f7c" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
+     K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
      bin/qmtech-k325t-cm4-radxacm3.bit
 ```
+
+Timing as routed: worst setup slack +0.230 ns (clock162), cpu54 +0.243 ns, hold +0.041 ns.
 
 ## Hardware
 
@@ -195,7 +195,7 @@ it reads the RTC on this board id (`$62`); without the patch the clock reads `NO
 | `src/vhdl/chipram_k325t.vhdl`, `colourram_k325t.vhdl`, `src/tools/k325t_chipram_lanes.py` | 1 MB chip RAM in four byte lanes, 64 KB colour RAM |
 | `src/vhdl/rrb_list_expander.vhdl`, `rrb_list_frontend.vhdl` | RRB list mode (VIC-IV) |
 | `src/verilog/controller_ds2.v`, `dualshock_controller.v` | DualShock2 pads on J13 |
-| `src/vera65/` | VERA-compatible extension: `vera65_ext.v` (registers, clock lock, picture switch, sound, IRQ), `vera65_bus.v` / `vera65_ym.v` (bus adapters), `vera65_rs.v`, `vera65_limiter.v` (sound), the VERA and IKAOPM sources, benches in `sim/` |
+| `src/vera65/` | VERA-compatible extension: `vera65_ext.v` (registers, clock lock, picture switch, geometry, sound, IRQ), `vera65_bus.v` / `vera65_ym.v` (bus adapters), `vera65_turbo.v` (turbo access queue), `vera_t/` (`vera_top_t.v`, `vram_if_t.v`, `main_ram_t.v`: VERA with the CPU on the video RAM's second port, generated from the VERA sources by `mk_vera_t.py`), `vera65_rs.v`, `vera65_limiter.v` (sound), the VERA and IKAOPM sources, benches in `sim/` |
 | `vivado/qmtech-k325t-cm4_gen.tcl`, `_impl.tcl` | Vivado project and run script |
 
 `src/vhdl/rk_iprog.vhdl` is not part of this build (this core reconfigures through upstream's
@@ -249,7 +249,8 @@ switches them on. Full register map: header of `src/vhdl/soft_rtc.vhdl`; RRB lis
 The X16's video chip VERA (RTL v48.0.1 with FX: layers, sprites, PSG, PCM) and a YM2151 (IKAOPM)
 next to the VIC-IV, in both K325T targets. Off after every reset; XCTL2 bit 2 (`$FFD71F1`,
 read-modify-write) switches it on. Then VERA's registers are at `$DF20-$DF3F` in the X16's order,
-the YM2151 at `$DF40` / `$DF41`, control and status at `$DF42-$DF4A` (ID `$56` at `$DF45`).
+the YM2151 at `$DF40` / `$DF41`, control and status at `$DF42-$DF4C` (ID `$56` at `$DF45`,
+VERSION `$03` at `$DF46`).
 
 - Picture: either the VIC-IV's or VERA's (`$DF42`, switched in the vertical blank), no overlay.
   VERA's picture needs the NTSC raster; VERA's clock pauses one line per frame to stay on the
@@ -257,21 +258,29 @@ the YM2151 at `$DF40` / `$DF41`, control and status at `$DF42-$DF4A` (ID `$56` a
 - Sound: VERA's PSG / PCM and the YM2151, mixed as on the X16, resampled to the HDMI sample tick,
   level `$DF44` (16 = the X16-compatible core's level), added to the MEGA65's sound.
 - Interrupts: VERA's and the YM2151's IRQ on the CPU's IRQ line; DMA reaches the registers at the 28-bit addresses `$7FFDF20-$7FFDF4F`.
-- Cost: about 4,700 LUT, 36 RAMB36 + 20 RAMB18, 14 DSP, one MMCM.
+- TURBO (`$DF4B` bit 0, opt-in): CPU and DMA reach VERA at VERA's own speed through a write queue
+  instead of the X16's bus timing (default, 1.93 MB/s). Measured on the board, MB/s at 40.5 / 54
+  MHz: DMA fill 10.1 / 12.6, DMA copy 8.1 / 10.8, CPU fill loop 3.1 / 4.1, CPU read loop 2.0 / 2.4,
+  FX cache writes 13.4 / 17.9.
+- GEOMETRY (`$DF4C`): 0 (default) shows VERA's 640 pixels pixel-exact, centred; bit 0 = 1 stretches
+  them to the full 720-pixel line (4:3), bit 1 then selects blended (0) or sharp (1).
+- A machine reset clears TURBO and GEOMETRY.
+- Cost: about 5,200 LUT, 36 RAMB36 + 20 RAMB18, 17 DSP, one MMCM.
 
 Register map, timing, differences from an X16, tests and limits: [`docs/k325t-vera65.md`](../docs/k325t-vera65.md).
 The demo port "Second Reality X16" for this extension is in the repository `beniacm/2RX16`.
 
-Slot 0 build with the extension (pinned: repeats the configuration data bit for bit):
+The slot 0 build with the extension is the one under "Known-good set" (configuration data, the
+`.bit` without its header, the part written to the flash: 8,035,144 bytes, md5
+`0321529f85efb33da51f398d729342ab`; cpu54 setup slack as routed +0.243 ns).
 
-```
-VERSION_PIN="k325t-vera,20261210.09,888a0ef6" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
-     K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
-     bin/qmtech-k325t-cm4-radxacm3.bit
-```
-
-cpu54 setup slack as routed: +0.026 ns. Configuration data (the `.bit` without its header, the
-part written to the flash): 7,674,156 bytes, md5 `fdc3e79fbead5c88e371069e8aff479f`.
+Board tests of this build: with TURBO and GEOMETRY at 0 the board test program's VERA frames are
+pixel-identical to those of the build before (`rig-2026-12-10`, VERSION `$02`) and the demo's
+self-test passes. The regression set with the extension off missed three tight speed windows as
+written; the build before missed windows of the same kind in the same session. The geometry test
+program failed on its own calibration picture, so the 4:3 stretch is checked in simulation and by
+eye only. The HDMI audio mute episodes of the stock output path are unchanged (Known limits in the
+document above).
 
 ## 54 MHz CPU mode
 
@@ -315,10 +324,12 @@ Make variables (Radxa target):
 | `K325T_THREADS` | Vivado threads per step (empty: Vivado's default) |
 | `K325T_LINUXFB` | `0` (default): no module picture; `1`: with it (module picture below) |
 
-The bitstream of the known-good set (no module picture) was built from `e885bf3f3` with the
-command under "Known-good set" (Vivado 2025.2.1, 4 threads, 27 minutes). A placement run of the
-first synthesis and that full `make` gave byte-identical configuration data; a normal build embeds
-its own version string and differs. Figures of that build:
+The slot 0 bitstream of tag `rig-2026-12-09` (no module picture, no VERA-compatible extension)
+was built from `e885bf3f3` with `VERSION_PIN="k325t-nofb,20261209.10,e885bf3f3"` and
+`K325T_PLACE=EarlyBlockPlacement`, otherwise the command under "Known-good set" (Vivado 2025.2.1,
+4 threads, 27 minutes). A placement run of the first synthesis and that full `make` gave
+byte-identical configuration data; a normal build embeds its own version string and differs.
+Figures of that build:
 
 | figure | value |
 |---|---|
@@ -415,7 +426,7 @@ netlist (slot 0 command, `K325T_PLACE` varied):
 | `Explore` | +0.002 / +0.032 ns | +6.169 | +0.381 | +1.337 |
 | `EarlyBlockPlacement` | +0.208 / +0.038 ns | +6.375 | +0.423 | +1.307 |
 
-The `EarlyBlockPlacement` build is the slot 0 bitstream of the known-good set (figures under
+The `EarlyBlockPlacement` build is the slot 0 bitstream of tag `rig-2026-12-09` (figures under
 "54 MHz CPU mode"). A pblock that keeps the 96 RAMB36 of the 384 KB chip RAM together did not
 raise the margin (three runs, +0.006 to +0.030 ns).
 
