@@ -24,6 +24,8 @@
 //   offread  TURBO switched off right after posted writes, then at once X16-timed: re-address and read the
 //            data back (must be the new data: an X16-timed access waits until the queue is idle); STATUS
 //            bit 3 must read 1 right after the writes and 0 at the end (control build VERA65_CTL_NO_IDLE_WAIT)
+//   soak     a long pseudo-random access mix with TURBO toggles and no pauses (soak_script); with TURBO
+//            = 0 it is the reference (TURBO writes skipped)
 //   rate     throughput: H4_N writes to DATA0, then H4_N reads; H4_TURBO, H4_CPU, H4_REQ, H4_LOOP (CPU
 //            cycles of other instructions per access in the cpu model)
 //   pic      busy scene (two layers + 128 sprites 64x64, sprite time saturated): 3 VERA frames without
@@ -121,6 +123,39 @@ static void extra_scripts(std::vector<Script> &v) {
         s.end_cycle = 0;
         v.push_back(s);
     }
+}
+
+// soak: H4_SOAK_N accesses (default 400,000) of a fixed-seed pseudo-random mix with no pauses (gap 0):
+// DATA0 / DATA1 writes and reads, ADDR0 / ADDR1 re-addressing with random increments, CTRL (DCSEL 0..6,
+// ADDRSEL), layer / display / FX register writes, register reads, and TURBO toggles (W $DF4B, offset
+// $2B; skipped in the X16-timed reference run).  No ISR / IEN / IRQLINE / PCM / SPI accesses (their
+// results depend on time).  The reference is the same sequence with TURBO = 0 (h4_compare.py).
+static Script soak_script(uint32_t n) {
+    Script s; s.name = "soak"; s.rng = 4242;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t r = s.rnd() % 1000;
+        if (r < 330) s.W(0x03, s.rb(), 0);
+        else if (r < 430) s.W(0x04, s.rb(), 0);
+        else if (r < 560) s.R(0x03, 0);
+        else if (r < 660) s.R(0x04, 0);
+        else if (r < 720) {                              // re-address ADDR0 / ADDR1
+            uint8_t sel = s.rnd() & 1; uint32_t a = s.rnd() % 0x1F9C0;
+            s.ctrl(s.dcsel, sel);
+            s.W(0x00, a & 0xff, 0); s.W(0x01, (a >> 8) & 0xff, 0);
+            uint8_t incr = (s.rnd() % 6) & 0x0F;           // 0, 1, 2, 4, 8, 16
+            s.W(0x02, (incr << 4) | ((s.rnd() & 1) << 3) | ((a >> 16) & 1), 0);
+        }
+        else if (r < 770) s.ctrl((s.rnd() % 8 < 6) ? 0 : (2 + s.rnd() % 5), s.rnd() & 1);
+        else if (r < 840) s.W(0x0D + s.rnd() % 14, s.rb(), 0);          // layer registers
+        else if (r < 870) s.W(0x09 + s.rnd() % 4, s.rb(), 0);           // DC / FX registers ($09-$0C)
+        else if (r < 930) { const uint8_t rr[] = {0x00, 0x01, 0x02, 0x05, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x14};
+                            s.R(rr[s.rnd() % 10], 0); }
+        else if (r < 990) s.W(0x03, 0x00, 0);                           // zero bytes (FX transparency)
+        else s.W(0x2B, s.rnd() & 1, 0);                                // TURBO toggle
+    }
+    s.ctrl(0, 0);
+    s.end_cycle = 0;
+    return s;
 }
 
 static uint64_t fnv(uint64_t h, uint64_t v) { for (int i = 0; i < 8; i++) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ULL; } return h; }
@@ -281,7 +316,9 @@ static int run_script(Script &s, const Cfg &c) {
             if (o.k == OP_UNTIL) { uint64_t u = base + cyc_to_c25(o.n); if (b.c25 < u) return 0; pc++; continue; }
             if (o.k == OP_IDLE) { if (!idle_until) idle_until = b.c25 + cyc_to_c25(o.n); if (b.c25 < idle_until) return 0; idle_until = 0; pc++; continue; }
             a = Acc(); a.we = (o.k == OP_W); a.addr = VBASE + o.a; a.d = o.v; a.gap = c.gap0 ? 0 : o.n; a.id = ++acc_id;
-            pc++; nvera++;
+            pc++;
+            if (o.a >= 0x20) { if (!c.turbo) continue; return 1; }     // extension register (soak: TURBO)
+            nvera++;
             if (c.toggle && nvera % c.toggle == 0) {
                 turbo_now = !turbo_now;
                 Acc t; t.we = 1; t.addr = 0x7FFDF4B; t.d = turbo_now; pending.push_back(t);
@@ -701,9 +738,10 @@ int main(int argc, char **argv) {
     else if (t == "rate") f = test_rate();
     else if (t == "offread") f = test_offread();
     else if (t == "pic") f = test_pic();
-    else if (t == "scripts") {
-        std::vector<Script> all = make_scripts();
-        extra_scripts(all);
+    else if (t == "scripts" || t == "soak") {
+        std::vector<Script> all;
+        if (t == "soak") all.push_back(soak_script(envi("H4_SOAK_N", 400000)));
+        else { all = make_scripts(); extra_scripts(all); }
         Cfg c;
         c.turbo = envi("H4_TURBO", 0); c.cpu54 = envi("H4_CPU", 40) == 54; c.pal = envi("H4_PAL", 0);
         c.dma = getenv("H4_REQ") && !strcmp(getenv("H4_REQ"), "dma"); c.gap0 = envi("H4_GAP0", 0);
