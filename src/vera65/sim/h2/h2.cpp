@@ -230,7 +230,6 @@ static void setup_picture(Bench &b, uint32_t seed) {
 static int test_picture(bool pal) {
     Bench b(pal);
     b.m->enable_cpu = 1;
-    b.Wr(0x7FFDF4C, 0x01);                              // GEOMETRY: pixel-exact (the published picture)
     setup_picture(b, 12345);
     // VERA's own output stream (captured on its gated edges, its own counting) and the shown frames (clk27)
     std::vector<uint16_t> vf(640 * 480, 0), vf_ok;
@@ -605,10 +604,11 @@ static int test_geometry() {
     };
     b.run_until_done(5 * FRAME25);                     // lock, VERA frame captured
     b.call([&]() { started = true; });
-    b.Wr(0x7FFDF4C, 0x01); b.Rd(0x7FFDF4C, 0x01); b.idle(4 * FRAME25);   // pixel-exact
-    b.Wr(0x7FFDF4C, 0x02); b.Rd(0x7FFDF4C, 0x02); b.idle(4 * FRAME25);   // 4:3 sharp
-    b.Wr(0x7FFDF4C, 0x00); b.Rd(0x7FFDF4C, 0x00); b.idle(4 * FRAME25);   // 4:3 blended (default)
-    b.Wr(0x7FFDF4C, 0xFF); b.Rd(0x7FFDF4C, 0x03); b.idle(2 * FRAME25);   // bits 7..2 read 0; 3 = pixel-exact
+    b.idle(4 * FRAME25);                                                  // reset value 0: pixel-exact
+    b.Wr(0x7FFDF4C, 0x03); b.Rd(0x7FFDF4C, 0x03); b.idle(4 * FRAME25);   // 4:3 sharp
+    b.Wr(0x7FFDF4C, 0x01); b.Rd(0x7FFDF4C, 0x01); b.idle(4 * FRAME25);   // 4:3 blended
+    b.Wr(0x7FFDF4C, 0x00); b.Rd(0x7FFDF4C, 0x00); b.idle(2 * FRAME25);   // pixel-exact again
+    b.Wr(0x7FFDF4C, 0xFE); b.Rd(0x7FFDF4C, 0x02); b.idle(2 * FRAME25);   // bits 7..2 read 0; 2 = pixel-exact
     // mid-frame switches (every 1.37 frames: different raster positions)
     const uint8_t gs[] = {2, 0, 1, 3, 0, 2, 1, 0};
     for (int i = 0; i < 8; i++) { b.Wr(0x7FFDF4C, gs[i]); if (i == 3 || i == 6) b.Wr(0x7FFDF42, 0x00); if (i == 4 || i == 7) b.Wr(0x7FFDF42, 0x01); b.idle(FRAME25 * 137 / 100); }

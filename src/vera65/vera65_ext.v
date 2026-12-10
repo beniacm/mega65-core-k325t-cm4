@@ -16,8 +16,8 @@
 //   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)
 //   $DF4B TURBO    bit 0 = turbo access mode (read / write; 0 after every reset and while the
 //                  extension is off); bits 7..1 read 0, reserved
-//   $DF4C GEOMETRY bit 0: 0 = VERA's 640 pixels stretched to the 720-pixel line (4:3, default),
-//                  1 = pixel-exact, 640 pixels centred with 40 black pixels each side; bit 1 (stretched
+//   $DF4C GEOMETRY bit 0: 0 = pixel-exact, 640 pixels centred with 40 black pixels each side (default),
+//                  1 = VERA's 640 pixels stretched to the 720-pixel line (4:3); bit 1 (stretched
 //                  only): 0 = blended (linear between the two neighbouring source pixels), 1 = sharp
 //                  (nearest source pixel); takes effect at the next frame start; bits 7..2 read 0;
 //                  0 after every reset.  $DF4D-$DF4F read 0
@@ -328,8 +328,8 @@ module vera65_ext #(
     wire [9:0] next_x = hcnt + 10'd1;            // pixel index of the next clock's input pixel
     wire [9:0] vx = next_x - 10'd40;
     reg  [1:0] geo27_a = 2'd0, geo27 = 2'd0, geof = 2'd0;   // GEOMETRY: two stages, then per frame
-    wire       exact = geof[0];
-    // 4:3 (exact = 0): output pixel n = 0..719 shows source position 8 n / 9 = s0 + k / 9 (s0 = floor(8 n / 9),
+    wire       exact = !geof[0];             // GEOMETRY bit 0 = 0: pixel-exact (the published picture)
+    // 4:3 (GEOMETRY bit 0 = 1): output pixel n = 0..719 shows source position 8 n / 9 = s0 + k / 9 (s0 = floor(8 n / 9),
     // k = 8 n mod 9 = 0, 8, 7, ..., 1, 0, ...): blended = round(17 ((9 - k) src[s0] + k src[s0 + 1]) / 9) per 4-bit
     // component (exact nearest, no tie possible), sharp = 17 src[s0]; src[640] = src[639].  The line buffer is read
     // two pixels ahead (x2): src[s0 + 1] for pixel n, src[s0] is kept from the read before (h).  xpos = the
