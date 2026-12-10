@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """audio_error.py -- error-signal test of the extension's sound path (h2 'audio' runs; standard library only).
 usage: audio_error.py RUN.txt MODE [RUN.txt MODE ...]    MODE = ntsc (VERA's clock stops one line per frame)
-                                                          or pal (VERA ungated)
+                                                          or pal (VERA ungated); MODE:lo:hi limits the
+                                                          delay search (VERA samples; a periodic tone aliases)
 RUN.txt: the 48 kHz output (what the core's mixer receives); RUN.txt.raw: VERA's own samples, one per
 VERA sample period of VERA's time.  The ideal output is VERA's stream resampled at the exact ratio
 (VERA samples per output sample: ntsc 19687500/37609/512, pal 75000/143/512) with a 96-tap Kaiser
@@ -97,6 +98,10 @@ def power(xw, f):
 
 
 def analyse(fn, mode):
+    lo_d, hi_d = -60, 1
+    if ':' in mode:                                   # mode:lo:hi -- delay search range (a periodic tone has aliases)
+        mode, a, b = mode.split(':')
+        lo_d, hi_d = int(a), int(b)
     y = load(fn, 20)
     r = load(fn + '.raw', 18)
     R = (19687500 / 37609 / 512) if mode == 'ntsc' else (75000 / 143 / 512)
@@ -114,7 +119,7 @@ def analyse(fn, mode):
         err = sum((y[n] - g * interp(r, p0 + n * R, fc)) ** 2 for n in seg)
         return err, g
     best = None
-    for p in [float(i) for i in range(-60, 2)]:
+    for p in [float(i) for i in range(lo_d, hi_d + 1)]:
         f = fit(p)
         if f and (best is None or f[0] < best[0]):
             best = (f[0], f[1], p)
