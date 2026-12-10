@@ -25,6 +25,12 @@
 // The engine does not issue while vera65_bus has a strobe or its gap running (slow_busy).  A read
 // samples VERA's register mux at its act edge, before VERA applies the read's side effects (as the
 // X16 CPU latches the data bus at the end of its cycle).
+// Done pointer: the issued pointer delayed by N_FX + 2 clocks (a shift register), i.e. every entry
+// before it was issued at least N_FX clocks ago and VERA has finished with it.  It lags the write
+// pointer by at most 16 queued + N_FX + 2 issued entries (plus a reset discard), well inside the 6-bit
+// pointers, so `idle` (write pointer = done pointer) is exact.  [The first version set the done pointer only when the
+// engine was quiet; a stream of more than 32 entries without a pause let it lag by 32 and alias
+// (H4 toggle run: an X16-timed write started while turbo entries were still queued).]
 // port_b = tsel: while the engine owns the bus, VERA's CPU interface uses VRAM port B and takes no
 // renderer slots (vram_if_t).
 //
@@ -76,21 +82,26 @@ module vera65_turbo #(
     input  wire [1:0] fx_mode,
     input  wire [5:0] dc_select
 );
-    function [4:0] g2b(input [4:0] g);
-        g2b = {g[4], g[4]^g[3], g[4]^g[3]^g[2], g[4]^g[3]^g[2]^g[1], g[4]^g[3]^g[2]^g[1]^g[0]};
+    // pointers: 6 bits (16 entries; the done pointer may lag the write pointer by up to about 30)
+    function [5:0] g2b(input [5:0] g);
+        integer j;
+        begin
+            g2b[5] = g[5];
+            for (j = 4; j >= 0; j = j - 1) g2b[j] = g2b[j + 1] ^ g[j];
+        end
     endfunction
-    function [4:0] b2g(input [4:0] b);
+    function [5:0] b2g(input [5:0] b);
         b2g = b ^ (b >> 1);
     endfunction
 
     // ================================================================ queue + dispatcher side
     reg  [13:0] fmem [0:15];
-    reg  [4:0]  wptr = 5'd0, wptr_g = 5'd0;
-    reg  [4:0]  rptr_g = 5'd0, done_g = 5'd0;           // clk25
-    (* ASYNC_REG = "TRUE" *) reg [4:0] rg_s0 = 5'd0, rg_s1 = 5'd0, dg_s0 = 5'd0, dg_s1 = 5'd0;
-    wire [4:0]  rptr_px = g2b(rg_s1);
-    wire [4:0]  done_px = g2b(dg_s1);
-    assign full = (wptr - rptr_px) >= 5'd16;            // free space counted from the issued pointer
+    reg  [5:0]  wptr = 6'd0, wptr_g = 6'd0;
+    reg  [5:0]  rptr_g = 6'd0, done_g = 6'd0;           // clk25
+    (* ASYNC_REG = "TRUE" *) reg [5:0] rg_s0 = 6'd0, rg_s1 = 6'd0, dg_s0 = 6'd0, dg_s1 = 6'd0;
+    wire [5:0]  rptr_px = g2b(rg_s1);
+    wire [5:0]  done_px = g2b(dg_s1);
+    assign full = (wptr - rptr_px) >= 6'd16;            // free space counted from the issued pointer
     assign idle = (wptr == done_px);
 
     reg        rd_tog25 = 1'b0;                         // clk25
@@ -104,8 +115,8 @@ module vera65_turbo #(
         ack_s <= {ack_s[0], rd_tog25};
         if (push) begin
             fmem[wptr[3:0]] <= {push_we, push_a, push_d};
-            wptr   <= wptr + 5'd1;
-            wptr_g <= b2g(wptr + 5'd1);
+            wptr   <= wptr + 6'd1;
+            wptr_g <= b2g(wptr + 6'd1);
         end
         rd_done <= 1'b0;
         if (ack_s[1] != rd_seen) begin
@@ -116,11 +127,11 @@ module vera65_turbo #(
     end
 
     // ================================================================ engine (clk25)
-    (* ASYNC_REG = "TRUE" *) reg [4:0] wg_s0 = 5'd0, wg_s1 = 5'd0;
+    (* ASYNC_REG = "TRUE" *) reg [5:0] wg_s0 = 6'd0, wg_s1 = 6'd0;
     (* ASYNC_REG = "TRUE" *) reg [1:0] rst_s = 2'b00;
     wire        flush   = rst_s[1];
-    reg  [4:0]  rptr = 5'd0;
-    wire [4:0]  wptr25  = g2b(wg_s1);
+    reg  [5:0]  rptr = 6'd0;
+    wire [5:0]  wptr25  = g2b(wg_s1);
     wire        f_empty = (wptr25 == rptr);
     wire [13:0] head    = fmem[rptr[3:0]];
     wire [13:0] last    = fmem[wptr25[3:0] - 4'd1];     // a read can only be the last entry pushed
@@ -135,6 +146,9 @@ module vera65_turbo #(
     // kept per class: a FETCH two accesses back can still be in flight
     reg  [3:0] since = 4'd15, since_fetch = 4'd15, since_fx = 4'd15, since_ctrl = 4'd15, since_spi = 4'd15;
     reg        rd_now = 1'b0;
+    reg  [5:0] rhist [0:N_FX];                          // issued pointer, delayed (done pointer)
+    integer    hi;
+    initial for (hi = 0; hi <= N_FX; hi = hi + 1) rhist[hi] = 6'd0;
 
     localparam C_SIMPLE = 2'd0, C_FETCH = 2'd1, C_FX = 2'd2, C_CTRL = 2'd3;
     wire h_data  = (h_a == 5'h03) || (h_a == 5'h04);
@@ -170,8 +184,8 @@ module vera65_turbo #(
             if (!last[13]) begin rd_data25 <= 8'h00; rd_tog25 <= !rd_tog25; end
         end
         if (issue) begin
-            rptr   <= rptr + 5'd1;
-            rptr_g <= b2g(rptr + 5'd1);
+            rptr   <= rptr + 6'd1;
+            rptr_g <= b2g(rptr + 6'd1);
             since  <= 4'd1;
             if (h_class == C_FETCH) since_fetch <= 4'd1;
             if (h_class == C_FX)    since_fx    <= 4'd1;
@@ -184,10 +198,10 @@ module vera65_turbo #(
                 t_read <= 1'b1; t_rdaddr <= h_a; t_a <= h_a; rd_now <= 1'b1;
             end
         end
-        if (settled) begin
-            done_g <= b2g(rptr);
-            tsel   <= 1'b0;
-        end
+        rhist[0] <= rptr;
+        for (hi = 1; hi <= N_FX; hi = hi + 1) rhist[hi] <= rhist[hi - 1];
+        done_g <= b2g(rhist[N_FX]);
+        if (settled) tsel <= 1'b0;
     end
 
     assign bus_a      = tsel ? t_a      : slow_a;

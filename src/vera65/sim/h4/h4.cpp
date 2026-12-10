@@ -296,7 +296,10 @@ static int run_script(Script &s, const Cfg &c) {
         }
         return -1;
     };
+    static long dbgid = getenv("H4_DBGID") ? atol(getenv("H4_DBGID")) : -1000;
     b.on_issue = [&](const Acc &a) {
+        if (labs((long)a.id - dbgid) < 12) printf("  dbg issue #%llu %s %07X %02X cpu %llu c25 %llu turbo %d wait %d idle %d tsel %d\n", (unsigned long long)a.id,
+            a.we ? "W" : "R", a.addr, a.d, (unsigned long long)b.cpu_cyc, (unsigned long long)b.c25, b.m->p_turbo, b.m->p_wait_for, b.m->p_idle, b.m->p_tsel);
         if (!a.vera()) return;
         Acc x = a; x.dcs = dcsel;
         if (a.we && (a.addr & 31) == 0x05) dcsel = (a.d >> 1) & 0x3f;
@@ -339,6 +342,8 @@ static int run_script(Script &s, const Cfg &c) {
         if (w && r) { if (report(mon_err)) printf("  MONITOR: write and read act in the same clock (clk %llu)\n", (unsigned long long)b.c25); else mon_err++; }
         if (mon.empty()) { if (report(mon_err)) printf("  MONITOR: VERA acts on an access nobody issued (clk %llu)\n", (unsigned long long)b.c25); else mon_err++; return; }
         Acc a = mon.front(); mon.pop_front();
+        if (labs((long)a.id - dbgid) < 12) printf("  dbg act #%llu c25 %llu %s reg %02x <- %02x tsel %d tact %d\n", (unsigned long long)a.id, (unsigned long long)b.c25,
+            w ? "W" : "R", b.m->p_access_addr, b.m->p_write_data, b.m->p_tsel, b.m->p_tact);
         bool ok = (a.we == w) && (b.m->p_access_addr == (a.addr & 31)) && (!a.we || b.m->p_write_data == a.d);
         if (!ok) {
             if (report(mon_err)) printf("  MONITOR: MISDIRECTED #%llu: issued %s reg %02x <- %02x, VERA acts %s reg %02x <- %02x (clk %llu)\n",
@@ -532,7 +537,7 @@ static int test_spi() {
 static int test_offread() {
     int fails = 0;
     for (int tr = 0; tr < 8; tr++) {
-        bool c54 = tr & 1; int n = 4 + 4 * tr;
+        bool c54 = tr & 1; int n = tr < 6 ? 4 + 4 * tr : (tr == 6 ? 93 : 317);    // long streams: 3 + n = 96 / 320 queued entries
         Sim b(tr >= 4, c54, 1000 + 131 * tr);
         b.dma = true;
         Prog p;
