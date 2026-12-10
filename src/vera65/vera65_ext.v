@@ -11,7 +11,8 @@
 //   $DF43 STATUS   (read) bit 0 = VERA picture available (NTSC raster and locked), bit 1 = NTSC raster
 //                  (858 x 526), bit 2 = VERA picture shown now
 //   $DF44 LEVEL    gain of the extension's sound in the MEGA65 mix, 16 = unity (default)
-//   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $01      $DF47-$DF4F read 0
+//   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $02
+//   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)   $DF4B-$DF4F read 0
 // With the extension enabled, slow_devices' SFX / OPL emulation registers $DF40/$DF50/$DF60 are hidden.
 //
 // Clocks: clk25 = 3600/143 MHz (exactly 400/429 of 27 MHz: one VERA line = one MEGA65 line).  VERA
@@ -60,7 +61,7 @@ module vera65_ext #(
 
     output wire        irq_n                 // clk_cpu, to the CPU's IRQ (AND)
 );
-    localparam [7:0] ID = 8'h56, VERSION = 8'h01;
+    localparam [7:0] ID = 8'h56, VERSION = 8'h02;
 
     // =============================================================== enable / reset synchronisers
     reg en_px = 1'b0;
@@ -70,6 +71,9 @@ module vera65_ext #(
     always @(posedge clk27) en27_s <= {en27_s[0], enable_cpu};
     always @(posedge clk_px) rstpx_s <= {rstpx_s[0], !reset_n_cpu};
     wire rst25 = rst25_s[1], rstpx = rstpx_s[1];
+
+    reg signed [15:0] hold_l = 16'sd0, hold_r = 16'sd0;   // the extension's current mix value (clk_cpu)
+    reg        [31:0] mix_snap = 32'd0;                    // $DF47..$DF4A snapshot (clk_px)
 
     // =============================================================== slow-device claim (clk_px)
     // A request is new at the pixelclock edge where px_req_toggle takes the CPU's new toggle; its address
@@ -120,6 +124,12 @@ module vera65_ext #(
                     8'h44: begin if (px_req_write) level <= px_req_wdata; our_rdata <= px_req_write ? px_req_wdata : level; end
                     8'h45: our_rdata <= ID;
                     8'h46: our_rdata <= VERSION;
+                    // $DF47-$DF4A (read): the extension's mix value (L low, L high, R low, R high, 16-bit signed,
+                    // before LEVEL); reading $DF47 takes the snapshot (clk_cpu registers, related clocks)
+                    8'h47: begin mix_snap <= {hold_r, hold_l}; our_rdata <= hold_l[7:0]; end
+                    8'h48: our_rdata <= mix_snap[15:8];
+                    8'h49: our_rdata <= mix_snap[23:16];
+                    8'h4A: our_rdata <= mix_snap[31:24];
                     default: our_rdata <= 8'h00;
                 endcase
             end
@@ -273,18 +283,39 @@ module vera65_ext #(
         .irq_n(yirq_n), .left(yl), .right(yr), .sample_strobe(ystb));
 
     // =============================================================== sound
-    // VERA side (clk25g): psg + pcm (17 bits) x 2 = the X16 mix weight, resampled to 48 kHz instants
-    // that are uniform in VERA's time: one per 75000/143 clocks ungated, per 19687500/37609 gated
-    // clocks in the NTSC lock (= 48 kHz of real time on average, the stop included).
+    // The MEGA65 side takes one sample per tick of the board top's sample counter (sample_toggle,
+    // clk_cpu).  That counter is NOT exactly 48 kHz (47,943 Hz at 40.5 MHz, 47,957 Hz at 54 MHz: it does
+    // not count in the tick cycle), so everything here is paced by that tick (ctick, synchronised into
+    // clk25): the YM resampler computes the value at each tick, the VERA-side FIFO is popped at each tick,
+    // and the result goes to clk_cpu as one held value per tick (toggle handshake), never through a FIFO
+    // that could run full.  [v2 ran its own exact 48 kHz and an 8-entry FIFO towards clk_cpu: the FIFO ran
+    // full every ~70 ms and the reader read the slot being overwritten -> torn samples = the clicks.]
+    // VERA side (clk25g): psg + pcm (17 bits) x 2 = the X16 mix weight, resampled at instants that are
+    // uniform in VERA's time (a 32-bit phase accumulator, nominal 47,950 Hz of real time on average, the
+    // stop included), trimmed by +-1/2048 from the FIFO's fill level (once per frame) so it follows the tick's real rate.
+    (* ASYNC_REG = "TRUE" *) reg [2:0] st25_s = 3'b000;
+    reg        ctick = 1'b0;
+    always @(posedge clk25) begin
+        st25_s <= {st25_s[1:0], sample_toggle};
+        ctick  <= st25_s[2] != st25_s[1];
+    end
+
     wire signed [17:0] v2l = {asl[23:7], 1'b0}, v2r = {asr[23:7], 1'b0};
-    reg  [25:0] gacc = 26'd0;
-    wire [25:0] g_a = gate_mode ? 26'd19687500 : 26'd75000;
-    wire [25:0] g_b = gate_mode ? 26'd37609    : 26'd143;
+    localparam [31:0] INC_G = 32'd8196123;   // round(2^32 * 47950 / (3600/143 MHz * 525/526)): NTSC lock
+    localparam [31:0] INC_U = 32'd8180541;   // round(2^32 * 47950 / (3600/143 MHz)): ungated
+    reg  [31:0] gacc = 32'd0;
+    reg  [1:0]  trim = 2'd0;                 // 0 nominal, 1 faster, 2 slower
+    wire [31:0] g_inc = gate_mode ? INC_G : INC_U;
+    wire [31:0] g_step = (trim == 2'd1) ? g_inc + (g_inc >> 11) : (trim == 2'd2) ? g_inc - (g_inc >> 11) : g_inc;
     reg         gtick = 1'b0;
+    reg  [4:0]  vf_w = 5'd0;
+    reg  [4:0]  vf_r_p = 5'd0;               // (clk25 register, the same clock family as clk25g)
+    wire [4:0]  vf_lvl = vf_w - vf_r_p;
     always @(posedge clk25g) begin
-        gtick <= 1'b0;
-        if (gacc + g_b >= g_a) begin gacc <= gacc + g_b - g_a; gtick <= 1'b1; end
-        else gacc <= gacc + g_b;
+        {gtick, gacc} <= {1'b0, gacc} + {1'b0, g_step};
+        // the trim is decided once per VERA frame, at a fixed point of it (2 clocks after VERA's vsync rose), so
+        // it never changes inside a frame and VERA's one-line stop (the level dips by 1.5) cannot modulate it
+        if (gcnt_r == 24'd2) trim <= (vf_lvl >= 5'd10) ? 2'd2 : (vf_lvl <= 5'd6) ? 2'd1 : 2'd0;
     end
     wire               vrs_stb;
     wire signed [18:0] vrs_l, vrs_r;
@@ -293,28 +324,18 @@ module vera65_ext #(
     // FIFO gated -> ungated (one clock, the writer stops with VERA): 16 entries
     reg signed [18:0] vf_l [0:15];
     reg signed [18:0] vf_r [0:15];
-    reg  [4:0] vf_w = 5'd0;
     always @(posedge clk25g) if (vrs_stb) begin vf_l[vf_w[3:0]] <= vrs_l; vf_r[vf_w[3:0]] <= vrs_r; vf_w <= vf_w + 5'd1; end
 
-    // ungated 48 kHz instants: one per 75000/143 clk25
-    reg  [16:0] uacc = 17'd0;
-    reg         utick = 1'b0;
-    always @(posedge clk25) begin
-        utick <= 1'b0;
-        if (uacc + 17'd143 >= 17'd75000) begin uacc <= uacc + 17'd143 - 17'd75000; utick <= 1'b1; end
-        else uacc <= uacc + 17'd143;
-    end
     wire               yrs_stb;
     wire signed [16:0] yrs_l, yrs_r;
     vera65_rs #(.W(16), .KQ(32'd1192755), .YM_ROM(1)) yrs(.clk(clk25), .in_strobe(ystb), .in_l(yl), .in_r(yr),
-        .out_tick(utick), .out_strobe(yrs_stb), .out_l(yrs_l), .out_r(yrs_r));
+        .out_tick(ctick), .out_strobe(yrs_stb), .out_l(yrs_l), .out_r(yrs_r));
 
-    // mix at each ungated instant: VERA's resampled sample (FIFO, kept 4..12 deep) + YM, as the X16 mixer
-    reg  [4:0] vf_r_p = 5'd0;
+    // mix at each tick: VERA's resampled sample (FIFO, kept around 8 deep) + YM, as the X16 mixer
     reg        vf_run = 1'b0;
-    wire [4:0] vf_lvl = vf_w - vf_r_p;
     reg signed [18:0] vcur_l = 0, vcur_r = 0;
     reg signed [15:0] mix_l = 0, mix_r = 0;
+    reg        mix_t = 1'b0;                 // toggles when mix_l / mix_r are new (held until the next tick)
     reg        mix_stb = 1'b0;
     function signed [15:0] sat16(input signed [20:0] v);
         sat16 = (v > 21'sd32767) ? 16'sd32767 : (v < -21'sd32768) ? -16'sd32768 : v[15:0];
@@ -326,11 +347,11 @@ module vera65_ext #(
     wire signed [20:0] mr = vsum_r >>> 3;
     always @(posedge clk25) begin
         mix_stb <= 1'b0;
-        if (utick) begin
+        if (ctick) begin
             if (!vf_run) begin
                 if (vf_lvl >= 5'd8) vf_run <= 1'b1;
             end else if (vf_lvl == 5'd0 || vf_lvl > 5'd15) begin
-                vf_run <= 1'b0; vf_r_p <= vf_w;      // underflow / overflow: refill
+                vf_run <= 1'b0; vf_r_p <= vf_w;      // underflow / overflow (start-up, mode changes): refill
             end else begin
                 vcur_l <= vf_l[vf_r_p[3:0]]; vcur_r <= vf_r[vf_r_p[3:0]]; vf_r_p <= vf_r_p + 5'd1;
             end
@@ -338,48 +359,31 @@ module vera65_ext #(
 `ifdef VERA65_AUDIO_CONTROL
         // failing control of the sound test only: VERA's latest raw sample, taken at real-time instants
         // (no resampling in VERA's time, no FIFO) -- must show VERA's one-line stops as a comb
-        if (utick) begin vcur_l <= {v2l[17], v2l}; vcur_r <= {v2r[17], v2r}; end
+        if (ctick) begin vcur_l <= {v2l[17], v2l}; vcur_r <= {v2r[17], v2r}; end
 `endif
-        if (yrs_stb) begin mix_l <= sat16(ml); mix_r <= sat16(mr); mix_stb <= 1'b1; end
+        if (yrs_stb) begin mix_l <= sat16(ml); mix_r <= sat16(mr); mix_t <= !mix_t; mix_stb <= 1'b1; end
     end
 
-    // to clk_cpu: 8-entry FIFO with Gray pointers; the reader pops on each 48 kHz sample toggle
-    reg signed [15:0] af_l [0:7];
-    reg signed [15:0] af_r [0:7];
-    reg  [3:0] aw_bin = 4'd0, aw_gray = 4'd0;
-    always @(posedge clk25) if (mix_stb) begin
-        af_l[aw_bin[2:0]] <= mix_l; af_r[aw_bin[2:0]] <= mix_r;
-        aw_bin <= aw_bin + 4'd1; aw_gray <= (aw_bin + 4'd1) ^ ((aw_bin + 4'd1) >> 1);
-    end
-    (* ASYNC_REG = "TRUE" *) reg [3:0] awg_s0 = 4'd0, awg_s1 = 4'd0;
+    // to clk_cpu: the held mix value, taken two clk_cpu cycles after its toggle arrived (the value stays
+    // unchanged until the next tick, ~20 us); the core's mixer takes it at its next tick (one sample late)
+    (* ASYNC_REG = "TRUE" *) reg [1:0] mix_s = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] irq_s = 2'b11;
-    reg  [3:0] ar_bin = 4'd0;
-    reg        st_d = 1'b0, a_run = 1'b0;
-    reg  [3:0] aw_c;
-    integer k;
-    always @(*) begin aw_c[3] = awg_s1[3]; for (k = 2; k >= 0; k = k - 1) aw_c[k] = aw_c[k + 1] ^ awg_s1[k]; end
-    wire [3:0] a_lvl = aw_c - ar_bin;
+    reg        mix_sd = 1'b0, st_d = 1'b0;
     reg  [7:0] lvl_cpu = 8'd16;
-    wire signed [24:0] gl = $signed(af_l[ar_bin[2:0]]) * $signed({1'b0, lvl_cpu});
-    wire signed [24:0] gr = $signed(af_r[ar_bin[2:0]]) * $signed({1'b0, lvl_cpu});
+    wire signed [24:0] gl = $signed(hold_l) * $signed({1'b0, lvl_cpu});
+    wire signed [24:0] gr = $signed(hold_r) * $signed({1'b0, lvl_cpu});
     function signed [19:0] sat20(input signed [24:0] v);
         sat20 = (v > 25'sd524287) ? 20'sd524287 : (v < -25'sd524288) ? -20'sd524288 : v[19:0];
     endfunction
     always @(posedge clk_cpu) begin
-        awg_s0 <= aw_gray; awg_s1 <= awg_s0;
+        mix_s <= {mix_s[0], mix_t};
+        mix_sd <= mix_s[1];
+        if (mix_s[1] != mix_sd) begin hold_l <= mix_l; hold_r <= mix_r; end
         lvl_cpu <= level;                       // px register, quasi-static
         st_d <= sample_toggle;
         if (sample_toggle != st_d) begin
-            if (!a_run) begin
-                if (a_lvl >= 4'd4) a_run <= 1'b1;
-            end else if (a_lvl == 4'd0 || a_lvl > 4'd8) begin
-                a_run <= 1'b0;
-            end else begin
-                aud_l <= enable_cpu ? sat20(gl) : 20'sd0;
-                aud_r <= enable_cpu ? sat20(gr) : 20'sd0;
-                ar_bin <= ar_bin + 4'd1;
-            end
-            if (!a_run && a_lvl > 4'd8) ar_bin <= aw_c - 4'd4;
+            aud_l <= enable_cpu ? sat20(gl) : 20'sd0;
+            aud_r <= enable_cpu ? sat20(gr) : 20'sd0;
         end
         if (!enable_cpu) begin aud_l <= 20'sd0; aud_r <= 20'sd0; end
         irq_s <= {irq_s[0], irq25_n};

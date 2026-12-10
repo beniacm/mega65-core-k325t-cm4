@@ -35,7 +35,7 @@ struct Bench {
     Vh2 *m;
     bool pal = false;
     uint64_t t = 0;
-    const uint64_t P27 = 2400, PPX = 800, PCPU = 1600, P25 = 2574;
+    const uint64_t P27 = 2400, PPX = 800, P25 = 2574; uint64_t PCPU = 1600;
     uint64_t n27 = 0, npx = 0, ncpu = 0, n25 = 0, ph25 = 1000;
     // raster
     int rx = 0, ry = 0;
@@ -57,10 +57,11 @@ struct Bench {
     // px copy of the request
     uint8_t px_t = 0, px_we = 0, px_wd = 0; uint32_t px_a = 0;
     // sample toggle
-    uint32_t acnt = 0; uint8_t stog = 0;
+    uint32_t acnt = 0, cpuw = 16; uint8_t stog = 0;
     std::function<void()> on_25, on_27, on_27pre, on_cpu, on_sample;
 
     Bench(bool pal_, uint64_t phase25 = 1000) : pal(pal_), ph25(phase25) {
+        if (getenv("H2_CPU54")) { PCPU = 1200; cpuw = 12; }   // the 54 MHz CPU clock
         m = new Vh2;
         m->enable_cpu = 0; m->reset_n_cpu = 0; m->eval();
         run25(3000); m->reset_n_cpu = 1; run25(3000);
@@ -124,7 +125,9 @@ struct Bench {
         }
         if (rcpu) {
             // sample toggle (the top's audio_counter, weight 16, interval 13500 at 40.5 MHz)
-            acnt += 16; if (acnt >= 13500) { acnt -= 13500; stog ^= 1; m->sample_toggle = stog; if (on_sample) on_sample(); }
+            // exactly the board top's audio_counter (qmtech-k325t-cm4.vhdl): +W per cycle, -13500 in the tick
+            // cycle without the add -> 47,943 Hz at 40.5 MHz, 47,957 Hz at 54 MHz (not 48 kHz)
+            if (acnt < 13500) acnt += cpuw; else { acnt -= 13500; stog ^= 1; m->sample_toggle = stog; if (on_sample) on_sample(); }
             if (on_cpu) on_cpu();
             if (vis) { m->cpu_req_toggle = tog; m->cpu_req_addr = addr; we = p_we; wd = p_wd; vis = 0; }
             if (waiting) {
@@ -274,7 +277,7 @@ static int test_picture(bool pal) {
     b.Wr(0x7FFDF42, 0x03); b.Rd(0x7FFDF42, 0x03);       // reserved value: read back, acts as VIC-IV
     b.run_until_done(3 * FRAME25);
     b.Rd(0x7FFDF43, pal ? 0x00 : 0x03);
-    b.Rd(0x7FFDF45, 0x56); b.Rd(0x7FFDF46, 0x01);
+    b.Rd(0x7FFDF45, 0x56); b.Rd(0x7FFDF46, 0x02);
     b.run_until_done(10);
     printf("picture %s: %d frames (", pal ? "PAL" : "NTSC", sframes);
     for (int v : seq) printf("%c", "CVX"[v]);
@@ -384,6 +387,30 @@ static int test_audio(bool pal, const char *out, const char *sig) {
     return 0;
 }
 
+
+// --------------------------------------------------------------------------------------------- lastx
+// the last crossing (clk25 -> clk_cpu) at the board top's real sample tick: exactly one new mix value per
+// tick, no refill of the VERA-side FIFO after the start, the servo's trim states; 2 s with a PSG tone
+static int test_lastx() {
+    Bench b(false);
+    b.m->enable_cpu = 1;
+    b.VW(0x05, 0); b.VW(0x00, 0xC0); b.VW(0x01, 0xF9); b.VW(0x02, 0x11);
+    b.VW(0x03, 1181 & 0xff); b.VW(0x03, 1181 >> 8); b.VW(0x03, 0xFF); b.VW(0x03, 0x40);
+    b.run_until_done(4 * FRAME25);
+    uint64_t ticks = 0, bad = 0, refills = 0, newv = 0, trims[3] = {0, 0, 0};
+    uint8_t pmt = b.m->p_mix_t, prun = b.m->p_vf_run;
+    b.on_cpu = [&]() { if (b.m->p_mix_t != pmt) { newv++; pmt = b.m->p_mix_t; } };
+    b.on_sample = [&]() { ticks++; if (ticks > 2 && newv != 1) { bad++; if (bad < 5) printf("  tick %llu: %llu new values since the last tick\n", (unsigned long long)ticks, (unsigned long long)newv); } newv = 0; };
+    b.on_25 = [&]() { uint8_t r = b.m->p_vf_run; if (prun && !r) refills++; prun = r; trims[(b.m->p_trim & 3) % 3]++; };
+    b.run25((uint64_t)(2.0 * 25174825.0));
+    printf("lastx (%s MHz CPU): %llu ticks in 2 s, ticks without exactly one new value %llu, VERA FIFO refills %llu, servo trim nominal/fast/slow %.1f/%.1f/%.1f %%\n",
+           getenv("H2_CPU54") ? "54" : "40.5", (unsigned long long)ticks, (unsigned long long)bad, (unsigned long long)refills,
+           100.0 * trims[0] / (trims[0] + trims[1] + trims[2]), 100.0 * trims[1] / (trims[0] + trims[1] + trims[2]), 100.0 * trims[2] / (trims[0] + trims[1] + trims[2]));
+    int fail = bad || refills;
+    printf("lastx -> %s\n", fail ? "FAIL" : "PASS");
+    return fail;
+}
+
 // --------------------------------------------------------------------------------------------- ym
 static int test_ym() {
     Bench b(false);
@@ -467,6 +494,7 @@ int main(int argc, char **argv) {
     else if (t == "picture") { f += test_picture(false); f += test_picture(true); }
     else if (t == "pause") f = test_pause();
     else if (t == "audio") f = test_audio(argc > 2 && !strcmp(argv[2], "pal"), argc > 3 ? argv[3] : "audio.txt", argc > 4 ? argv[4] : "tri1k");
+    else if (t == "lastx") f = test_lastx();
     else if (t == "ym") f = test_ym();
     else if (t == "off") f = test_off();
     printf("H2 %s %s\n", t.c_str(), f ? "FAIL" : "PASS");

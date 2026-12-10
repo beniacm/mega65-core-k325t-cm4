@@ -132,8 +132,11 @@ create_generated_clock -name clock200 [get_pins clocks/mmcm_adv1_eth/CLKOUT2]
 ## The MAC crosses into cpuclock internally (as on real boards); eth_vphy meets the bridge
 ## (clock162) only through toggle handshakes and dual-clock RAMs.
 create_generated_clock -name clock50 [get_pins clocks/mmcm_adv1_eth/CLKOUT1]
+## VERA-compatible extension clock (src/vera65; generated from clock50): named here so the groups below
+## can leave it out -- its crossings are bounded by set_max_delay at the end of this file instead
+create_generated_clock -name vera_clk25 [get_pins vera25_mmcm/CLKOUT0]
 set_clock_groups -asynchronous \
-  -group [get_clocks -include_generated_clocks {clock200 clock50}] \
+  -group [get_clocks -filter {NAME != vera_clk25} -include_generated_clocks {clock200 clock50}] \
   -group [get_clocks {clock41 clock162 clock81p clock27 clock270}]
 create_generated_clock -name clock60  [get_pins AUDIO_TONE/CLOCK/MMCM/CLKOUT1]
 set_false_path -from [get_clocks clock41] -to [get_clocks clock60]
@@ -162,6 +165,9 @@ set_property MAX_FANOUT 64 [get_cells -quiet -hier -filter {NAME =~ *multisid/re
 
 ## VERA-compatible extension (src/vera65): its clock (vera25_mmcm CLKOUT0, 3600/143 MHz, and the BUFGCE copy
 ## that VERA runs on) is asynchronous to every other clock.  Every crossing is synchronised: request /
-## acknowledge toggles through two ASYNC_REG flip-flops with their payload held until used, Gray-coded FIFO
-## pointers, quasi-static registers (enable, picture mode, level) behind two flip-flops.
-set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins vera25_mmcm/CLKOUT0]]
+## acknowledge toggles through two ASYNC_REG flip-flops with their payload held until used (the sound: one
+## held value per sample tick), quasi-static registers (enable, picture mode, level) behind two flip-flops.
+## The crossings are bounded (datapath only, no clock relation) instead of cut, so no payload or toggle
+## route can grow beyond 10 ns (a clock group would leave them unconstrained).
+set_max_delay -datapath_only -from [get_clocks vera_clk25] -to [get_clocks -filter {NAME != vera_clk25}] 10.000
+set_max_delay -datapath_only -from [get_clocks -filter {NAME != vera_clk25}] -to [get_clocks vera_clk25] 10.000
