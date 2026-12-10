@@ -258,6 +258,13 @@ Resources (routed, head `888a0ef6c`, placer directive `ExtraPostPlacementOpt`):
 The extension itself (`vera0`, hierarchical count): 4,674 LUT, 4,178 FF, 36 RAMB36 + 20 RAMB18,
 14 DSP; of it VERA 2,071 LUT / 33 RAMB36 + 16 RAMB18 / 3 DSP, YM2151 1,172 LUT / 3 RAMB18.
 
+With the turbo access mode and GEOMETRY (head `2f3634af5`, same command and placer directive): LUT
+76,979, FF 56,647, block RAM 368.5 (unchanged: VERA's video RAM stays 32 RAMB36, now used as true
+dual port), DSP 170 (+3, the GEOMETRY blend), BUFGCTRL 16, MMCM 6. `vera0` 5,239 LUT, 4,420 FF,
+36 RAMB36 + 20 RAMB18, 17 DSP; of it the turbo queue 237 LUT, 134 FF, no block RAM. Timing: cpu54
++0.279 ns, cpu40 +6.447, clock81p +1.406, clock162 +0.412, clock27 +18.03, VERA's clock +23.30;
+every crossing of VERA's clock bounded by the 10 ns maximum delay (worst +4.70 ns).
+
 Clock: 50 MHz x 18 / 35.75 = 3600/143 MHz (25.1748 MHz = 27 MHz x 400/429, so 800 VERA clocks
 are one MEGA65 line) in an MMCM of its own; VERA runs on a BUFGCE copy of it. Every crossing to
 the other clocks is a toggle handshake or a two-flip-flop synchroniser, bounded with
