@@ -63,10 +63,11 @@ registers have no effect unless stated.
 | `$DF43` | STATUS | R | | bit 0 = VERA picture available (NTSC raster and VERA locked to it); bit 1 = NTSC raster (858 x 526); bit 2 = VERA picture shown now; bit 3 = turbo queue busy (queued writes not yet executed, or VERA's pipeline not yet settled); bits 7..4 read 0 |
 | `$DF44` | LEVEL | R/W | `$10` | gain of the extension's sound in the MEGA65 mix: LEVEL / 16 (16 = the level of the X16-compatible core's HDMI output, 8 = -6 dB, 0 = mute, up to 255 = +23.5 dB, saturating) |
 | `$DF45` | ID | R | `$56` | "V" |
-| `$DF46` | VERSION | R | `$03` | register interface version: `$02` first release, `$03` adds TURBO |
+| `$DF46` | VERSION | R | `$03` | register interface version: `$02` first release, `$03` adds TURBO and GEOMETRY |
 | `$DF47-$DF4A` | MIX | R | | the extension's current sound sample after the limiter, before LEVEL: L low, L high, R low, R high, 16-bit signed. An access to `$DF47` takes a snapshot of all four bytes and returns L low; `$DF48-$DF4A` return the rest of that snapshot |
 | `$DF4B` | TURBO | R/W | `$00` | bit 0 = turbo access mode (Turbo access mode below); also cleared while the extension is off; bits 7..1 read 0, reserved |
-| `$DF4C-$DF4F` | | R | 0 | reserved |
+| `$DF4C` | GEOMETRY | R/W | `$00` | bit 0: 0 = VERA's picture stretched to the 720-pixel line (4:3), 1 = pixel-exact 640 pixels centred; bit 1 (4:3 only): 0 = blended, 1 = sharp; from the next frame start; bits 7..2 read 0 (Picture) |
+| `$DF4D-$DF4F` | | R | 0 | reserved |
 
 The machine reset also resets VERA (registers, FX, layers, composer, sprite engine, PSG, PCM; its
 video timing keeps running) and the YM2151. VRAM, palette and sprite attribute RAM keep their
@@ -84,9 +85,21 @@ sprite attributes are kept).
   and PICTURE keeps its value. STATUS bit 2 tells what is shown.
 - Switch the VIC-IV to NTSC with `$D06F` bit 7 = 1. VERA locks to the new raster within a few
   frames (STATUS bit 0).
-- VERA's 640 pixels sit at pixels 40-679 of the 720-pixel line; the 40 pixels on each side are
-  black. VERA's 480 lines are the raster's 480 active lines. Colours are VERA's 12 bits, each
-  4-bit component repeated to 8 bits.
+- Width (GEOMETRY, `$DF4C`; takes effect at the next frame start, 0 after every reset):
+  - bit 0 = 0 (default), 4:3: VERA's 640 pixels are stretched by 9/8 to the 720 pixels of the
+    line, so the picture has the X16's shape on a 4:3 display. Output pixel n (0-719) shows source
+    position 8n/9 = s + k/9 (s = 8n div 9, k = 8n mod 9).
+    - bit 1 = 0 (default), blended: each 4-bit component a of pixel s and b of pixel s + 1 (pixel
+      639 repeated at the right edge) gives round(17 x ((9 - k) a + k b) / 9), an 8-bit value. Even
+      spacing, slightly soft edges (a one-pixel vertical line becomes two pixels of partial
+      intensity).
+    - bit 1 = 1, sharp: the colour of pixel s; every ninth output pixel repeats a source pixel, so
+      equally wide source pixels show as 1 or 2 output pixels (uneven, sharp).
+  - bit 0 = 1, pixel-exact: VERA's 640 pixels at pixels 40-679, the 40 pixels on each side black;
+    VERA's pixels are 640/720 of the 4:3 width (aspect 1.19 instead of 1.33).
+  - bits 7..2 read 0.
+- VERA's 480 lines are the raster's 480 active lines (no vertical scaling). In pixel-exact and
+  sharp mode colours are VERA's 12 bits, each 4-bit component repeated to 8 bits.
 - The VIC-IV keeps running while VERA is shown (its raster interrupts and DMA continue).
 
 ## Interrupts
@@ -216,8 +229,11 @@ every 4 clocks, 6.3 MB/s). A 320x240 8 bpp frame (76,800 bytes) takes 6.1 ms at 
 - VERA's SPI registers (`$DF3E` / `$DF3F`) exist, but no SD card is attached: MISO reads 1 (bytes
   `$FF`), the select and clock lines go nowhere.
 - CTRL bit 7 resets VERA instead of reconfiguring it (VRAM and palette kept, see Registers).
-- Picture: 59.826 Hz instead of 59.524 Hz, 40 black pixels on each side of the 640, NTSC raster
-  required.
+- Picture: 59.826 Hz instead of 59.524 Hz, NTSC raster required. By default VERA's 640 pixels are
+  stretched by 9/8 to the 720-pixel line with blending (4:3, the X16's shape; GEOMETRY under
+  Picture): a pixel of VERA is 9/8 output pixels wide, so single-pixel detail is spread over two
+  output pixels. Sharp mode keeps pure colours, with every ninth output pixel repeated; pixel-exact
+  mode shows the 640 pixels unchanged, narrower (40 black pixels on each side).
 - Zero page and `$0200-$03FF`: the X16 KERNAL clears `$0000-$03FF` at reset (`ramtas`); BASIC 65
   leaves its own values there. X16 programs that rely on cleared memory must clear it.
 - No X16 KERNAL, banked RAM / ROM registers at `$00` / `$01`, VIA or SMC. On the MEGA65, `$00` /
@@ -267,7 +283,7 @@ Benches (Verilator; `src/vera65/sim/`):
   16 and 24 equal the reference; production gap 12. CPU-paced runs at 40.5 and 54 MHz with gap 12: 20 of 20.
   Needs a checkout of `beniacm/x16-k325t` and of upstream VERA (variables in `h1/build.sh`).
 - `h2`: the extension in a model of the board top. `measure` / `lock` (NTSC: every stop 800 clocks
-  at VERA line 500; PAL: no stop), `picture` (VERA frames pixel-exact at x + 40, switch only
+  at VERA line 500; PAL: no stop), `picture` (GEOMETRY pixel-exact: VERA frames at x + 40, switch only
   between frames, reserved value 3 = VIC-IV, PAL never VERA), `pause` (register traffic across the
   stops: every access once, VRAM read-back equal), `ym` (back-to-back writes all reach IKAOPM, timer
   IRQ only while enabled), `off` (disabled: every request reaches slow_devices, picture identical,
@@ -278,6 +294,10 @@ Benches (Verilator; `src/vera65/sim/`):
 - Turbo access mode, TURBO never set: `h1` built with `VARIANT=turbo` (`h1t_dut.v`: the RTL of this
   build with the turbo queue idle) gives H1 outputs byte-identical to the design without the turbo
   mode (gap sweep controls and CPU-paced runs); `h2` outputs and its audio stream are identical too.
+- `h2 geometry`: VERA's frame captured at its output against the shown frames: pixel-exact, 4:3
+  sharp and 4:3 blended equal the expectation computed from VERA's frame in every sample; GEOMETRY
+  and PICTURE changed at different raster positions: every shown frame entirely one mode; the
+  expectation one output pixel later does not match (failing control).
 - `h4`: the extension with the turbo queue in a model of the board top. `scripts`: the 20 H1 scripts
   plus two of its own (a DCSEL switch directly before an affine position write; long bursts) through
   the real dispatcher at 40.5 / 54 MHz, CPU-paced and as fast as the handshake allows, with VERA's
