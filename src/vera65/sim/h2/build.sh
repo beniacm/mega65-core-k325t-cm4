@@ -7,7 +7,7 @@ RTL="$(cd "$HERE/../.." && pwd)"
 : "${OUT:?OUT= result directory}"
 TAG="${TAG:-0}"; GEN=""; [ -n "$HOLD_K" ] && GEN="$GEN -GHOLD_K=$HOLD_K"; [ -n "$REL_R" ] && GEN="$GEN -GREL_R=$REL_R"
 mkdir -p "$OUT"
-SRCS="$(find "$RTL/vera/rtl" "$RTL/ikaopm" -name '*.v' | sort) $RTL/vera65_ext.v $RTL/vera65_bus.v $RTL/vera65_ym.v \
+SRCS="$(find "$RTL/vera/rtl" "$RTL/ikaopm" -name '*.v' | sort) $RTL/vera_t/vera_top_t.v $RTL/vera_t/vram_if_t.v $RTL/vera_t/main_ram_t.v $RTL/vera65_ext.v $RTL/vera65_bus.v $RTL/vera65_turbo.v $RTL/vera65_ym.v \
       $RTL/vera65_rs.v $RTL/vera65_limiter.v $RTL/vera65_gate.v $RTL/vera65_fir_ym_rom.v $RTL/vera65_fir_vera_rom.v $HERE/h2_top.v"
 cd "$RTL/vera/rtl"   # palette_ram.mem
 nice -n 19 verilator --cc -O3 --x-assign 0 --x-initial 0 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD --no-timing \

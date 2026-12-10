@@ -11,10 +11,21 @@
 //   $DF43 STATUS   (read) bit 0 = VERA picture available (NTSC raster and locked), bit 1 = NTSC raster
 //                  (858 x 526), bit 2 = VERA picture shown now
 //   $DF44 LEVEL    gain of the extension's sound in the MEGA65 mix: LEVEL / 16 x the X16 core's HDMI level
-//                  (16 = the same level, default; 8 = -6 dB, 4 = -12 dB, 0 = mute; up to 255 = +24 dB, saturating)
-//   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $02
-//   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)   $DF4B-$DF4F read 0
-// With the extension enabled, slow_devices' SFX / OPL emulation registers $DF40/$DF50/$DF60 are hidden.
+//                  (16 = the same level, default; 8 = -6 dB, 4 = -12 dB, 0 = mute; up to 255 = +23.5 dB, saturating)
+//   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $03 (= has TURBO)
+//   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)
+//   $DF4B TURBO    bit 0 = turbo access mode (read / write; 0 after every reset and while the
+//                  extension is off); bits 7..1 read 0, reserved.  $DF4C-$DF4F read 0
+// With the extension enabled, the $DF40 part of slow_devices' SFX / OPL emulation (active only after
+// $7FEFFFF.0 = 1) is hidden; $DF50 / $DF60 still reach slow_devices.
+//
+// Turbo access mode (vera65_turbo.v): with TURBO = 1, accesses to $DF20-$DF3F go through a 16-entry
+// queue into VERA's internal bus at VERA's own minimum spacing; a write completes for the CPU as soon
+// as it is queued, a read when VERA has acted on it after every queued write (correct, settled data).
+// STATUS bit 3 = queued writes not yet executed.  With TURBO = 0 the queue is idle and VERA sees
+// exactly the X16-timed accesses of vera65_bus; an X16-timed access waits until the queue is idle.
+// A machine reset discards queued writes (a queued read answers $00); switching the extension off
+// clears TURBO and lets the queue drain.
 //
 // Clocks: clk25 = 3600/143 MHz (exactly 400/429 of 27 MHz: one VERA line = one MEGA65 line).  VERA
 // runs on clk25g = clk25 through a BUFGCE: in the MEGA65's NTSC raster (526 lines) its clock stops for
@@ -26,7 +37,9 @@
 module vera65_ext #(
     parameter integer VERA_GAP = 12,         // vera65_bus spacing: H1 minimum for VERA's fetch pipeline (GAP 12 converges, 10 does not)
     parameter [23:0]  HOLD_K   = 24'd7996,   // gated clocks from VERA's vsync rise to the stop point (sim: VERA y 500, x 0)
-    parameter [23:0]  REL_R    = 24'd399200  // ungated clocks from the MEGA65 frame mark to the release (lead 2 lines)
+    parameter [23:0]  REL_R    = 24'd399200, // ungated clocks from the MEGA65 frame mark to the release (lead 2 lines)
+    // turbo spacing in clk25 (vera65_turbo.v); other values only for the benches' failing controls
+    parameter integer T_N_W = 2, T_N_R = 4, T_N_FX = 9, T_N_CTRL = 2, T_N_SPI = 2
 ) (
     input  wire        clk_px,
     input  wire        clk25_mmcm,           // for the BUFGCE
@@ -62,7 +75,7 @@ module vera65_ext #(
 
     output wire        irq_n                 // clk_cpu, to the CPU's IRQ (AND)
 );
-    localparam [7:0] ID = 8'h56, VERSION = 8'h02;
+    localparam [7:0] ID = 8'h56, VERSION = 8'h03;
 
     // =============================================================== enable / reset synchronisers
     reg en_px = 1'b0;
@@ -97,12 +110,33 @@ module vera65_ext #(
     reg  [4:0] v_a = 5'd0;
     reg        y_a0 = 1'b0;
     reg  [7:0] t_d = 8'h00;
-    reg  [1:0] wait_for = 2'd0;                 // 1 VERA, 2 YM
+    // wait_for: 1 VERA (X16-timed), 2 YM, 3 turbo read answer, 4 turbo entry waiting for queue space,
+    // 5 X16-timed VERA access waiting until the turbo queue is idle
+    reg  [2:0] wait_for = 3'd0;
     wire       v_rdy, y_rdy;
     wire [7:0] v_rdata, y_rdata;
     reg  [1:0] pic_mode = 2'd0;
     reg  [7:0] level = 8'd16;
+    reg        turbo = 1'b0;                    // $DF4B bit 0
     wire [2:0] status_px;
+    wire       tq_full_q, tq_idle, tq_rd_done;
+`ifdef VERA65_CTL_NO_BACKPRESSURE
+    wire       tq_full = 1'b0;          // failing control of the queue test only: no back-pressure
+`else
+    wire       tq_full = tq_full_q;
+`endif
+`ifdef VERA65_CTL_NO_IDLE_WAIT
+    wire       tq_slow_ok = 1'b1;       // failing control of the turbo-off read-back test only
+`else
+    wire       tq_slow_ok = tq_idle;    // an X16-timed access starts only when the turbo queue is idle
+`endif
+    wire [7:0] tq_rd_data;
+    wire       go_vera = go && (px_req_addr[7:5] == 3'b001);
+    // push into the turbo queue: at go (payload still in px_req_*), or later from the held copy
+    wire       tq_push = !rstpx && !tq_full && ((go_vera && turbo) || wait_for == 3'd4);
+    wire       tq_we   = go ? px_req_write : t_we;
+    wire [4:0] tq_a    = go ? px_req_addr[4:0] : v_a;
+    wire [7:0] tq_d    = go ? px_req_wdata : t_d;
     always @(posedge clk_px) begin
         go <= 1'b0;
         if (new_req) begin
@@ -114,14 +148,22 @@ module vera65_ext #(
         if (go) begin
             t_we <= px_req_write; t_d <= px_req_wdata;
             if (px_req_addr[7:5] == 3'b001) begin              // $20-$3F VERA
-                v_a <= px_req_addr[4:0]; v_tog <= !v_tog; wait_for <= 2'd1;
+                v_a <= px_req_addr[4:0];
+                if (turbo) begin
+                    if (!tq_push) wait_for <= 3'd4;
+                    else if (px_req_write) begin busy <= 1'b0; wait_for <= 3'd0; end   // posted
+                    else wait_for <= 3'd3;
+                end else if (tq_slow_ok) begin
+                    v_tog <= !v_tog; wait_for <= 3'd1;
+                end else
+                    wait_for <= 3'd5;
             end else if (px_req_addr[7:1] == 7'b0100000) begin // $40/$41 YM
-                y_a0 <= px_req_addr[0]; y_tog <= !y_tog; wait_for <= 2'd2;
+                y_a0 <= px_req_addr[0]; y_tog <= !y_tog; wait_for <= 3'd2;
             end else begin                                    // $42-$4F control / status
                 busy <= 1'b0;
                 case (px_req_addr[7:0])
                     8'h42: begin if (px_req_write) pic_mode <= px_req_wdata[1:0]; our_rdata <= {6'd0, px_req_write ? px_req_wdata[1:0] : pic_mode}; end
-                    8'h43: our_rdata <= {5'd0, status_px};
+                    8'h43: our_rdata <= {4'd0, !tq_idle, status_px};
                     8'h44: begin if (px_req_write) level <= px_req_wdata; our_rdata <= px_req_write ? px_req_wdata : level; end
                     8'h45: our_rdata <= ID;
                     8'h46: our_rdata <= VERSION;
@@ -131,13 +173,23 @@ module vera65_ext #(
                     8'h48: our_rdata <= mix_snap[15:8];
                     8'h49: our_rdata <= mix_snap[23:16];
                     8'h4A: our_rdata <= mix_snap[31:24];
+                    8'h4B: begin if (px_req_write) turbo <= px_req_wdata[0]; our_rdata <= {7'd0, px_req_write ? px_req_wdata[0] : turbo}; end
                     default: our_rdata <= 8'h00;
                 endcase
             end
         end
-        if (wait_for == 2'd1 && v_rdy == v_tog) begin busy <= 1'b0; wait_for <= 2'd0; our_rdata <= v_rdata; end
-        if (wait_for == 2'd2 && y_rdy == y_tog) begin busy <= 1'b0; wait_for <= 2'd0; our_rdata <= y_rdata; end
-        if (rstpx) begin pic_mode <= 2'd0; level <= 8'd16; end
+        if (wait_for == 3'd1 && v_rdy == v_tog) begin busy <= 1'b0; wait_for <= 3'd0; our_rdata <= v_rdata; end
+        if (wait_for == 3'd2 && y_rdy == y_tog) begin busy <= 1'b0; wait_for <= 3'd0; our_rdata <= y_rdata; end
+        if (wait_for == 3'd3 && tq_rd_done) begin busy <= 1'b0; wait_for <= 3'd0; our_rdata <= tq_rd_data; end
+        if (wait_for == 3'd4 && tq_push) begin
+            if (t_we) begin busy <= 1'b0; wait_for <= 3'd0; end else wait_for <= 3'd3;
+        end
+        if (wait_for == 3'd5 && tq_slow_ok) begin v_tog <= !v_tog; wait_for <= 3'd1; end
+        if (!en_px) turbo <= 1'b0;
+        if (rstpx) begin
+            pic_mode <= 2'd0; level <= 8'd16; turbo <= 1'b0;
+            if (wait_for == 3'd4) begin busy <= 1'b0; wait_for <= 3'd0; end   // the write is dropped
+        end
     end
 
     // =============================================================== lock controller (clk25, ungated)
@@ -206,21 +258,39 @@ module vera65_ext #(
     end
 
     // =============================================================== VERA (clk25g)
-    wire       vb_read, vb_write;
+    wire       vb_read, vb_write, vb_busy;
     wire [4:0] vb_a, vb_rdaddr, vb_wraddr;
     wire [7:0] vb_wrdata, vb_rddata;
     vera65_bus #(.STROBE(1), .GAP(VERA_GAP)) vbus(
         .clk_req(clk_px), .req_toggle(v_tog), .req_we(t_we), .req_a(v_a), .req_d(t_d),
         .rdy_toggle(v_rdy), .rdata(v_rdata),
         .clk25(clk25g), .bus_read(vb_read), .bus_write(vb_write), .bus_a(vb_a), .bus_rdaddr(vb_rdaddr),
-        .bus_wraddr(vb_wraddr), .bus_wrdata(vb_wrdata), .bus_rddata(vb_rddata), .busy25());
+        .bus_wraddr(vb_wraddr), .bus_wrdata(vb_wrdata), .bus_rddata(vb_rddata), .busy25(vb_busy));
+
+    // turbo access mode: VERA's bus_a / rdaddr / wraddr / wrdata come from the queue engine while it
+    // owns the bus (otherwise from vbus); the strobes bus_read / bus_write always come from vbus
+    wire       vt_read, vt_write, vt_port_b, vt_spi_busy;
+    wire [1:0] vt_fx_mode;
+    wire [5:0] vt_dc_select;
+    wire [4:0] vm_a, vm_rdaddr, vm_wraddr;
+    wire [7:0] vm_wrdata;
+    vera65_turbo #(.N_W(T_N_W), .N_R(T_N_R), .N_FX(T_N_FX), .N_CTRL(T_N_CTRL), .N_SPI(T_N_SPI)) vturbo(
+        .clk_px(clk_px), .push(tq_push), .push_we(tq_we), .push_a(tq_a), .push_d(tq_d),
+        .full(tq_full_q), .idle(tq_idle), .rd_done(tq_rd_done), .rd_data(tq_rd_data),
+        .clk25(clk25g), .rst_in(!reset_n_cpu), .slow_busy(vb_busy),
+        .slow_a(vb_a), .slow_rdaddr(vb_rdaddr), .slow_wraddr(vb_wraddr), .slow_wrdata(vb_wrdata),
+        .bus_a(vm_a), .bus_rdaddr(vm_rdaddr), .bus_wraddr(vm_wraddr), .bus_wrdata(vm_wrdata),
+        .bus_rddata(vb_rddata), .t_read(vt_read), .t_write(vt_write), .port_b(vt_port_b),
+        .spi_busy(vt_spi_busy), .fx_mode(vt_fx_mode), .dc_select(vt_dc_select));
 
     wire [3:0]  vr, vg, vb;
     wire        vhs, vvs, vde, astb;
     wire [23:0] asl, asr;
-    vera_top #(.RECONFIG_RESET(1)) vera(.clk25(clk25g), .ext_reset(!reset_n_cpu),
-        .bus_read(vb_read), .bus_write(vb_write), .bus_a(vb_a), .bus_rdaddr(vb_rdaddr),
-        .bus_wraddr(vb_wraddr), .bus_wrdata(vb_wrdata), .bus_rddata(vb_rddata), .extbus_irq_n(virq_n),
+    vera_top_t #(.RECONFIG_RESET(1)) vera(.clk25(clk25g), .ext_reset(!reset_n_cpu),
+        .bus_read(vb_read), .bus_write(vb_write), .bus_a(vm_a), .bus_rdaddr(vm_rdaddr),
+        .bus_wraddr(vm_wraddr), .bus_wrdata(vm_wrdata), .bus_rddata(vb_rddata), .extbus_irq_n(virq_n),
+        .t_read(vt_read), .t_write(vt_write), .t_port_b(vt_port_b), .t_spi_busy(vt_spi_busy),
+        .t_fx_mode(vt_fx_mode), .t_dc_select(vt_dc_select),
         .vga_r(), .vga_g(), .vga_b(), .vga_hsync(), .vga_vsync(),
         .spi_sck(), .spi_mosi(), .spi_miso(1'b1), .spi_ssel_n_sd(),
         .audio_lrck(), .audio_bck(), .audio_data(), .fpga_reconfigure(),

@@ -4,6 +4,7 @@
 #   GAP=<n> STROBE=<n>    vera65_bus parameters                                   [12, 1]
 #   REQ_SYNC=0|1          1: CPU-paced bench (pixelclock stage + synchroniser); 0: intrinsic [1]
 #   TAG=<name>            binary suffix                                            [0]
+#   VARIANT=turbo         the turbo access mode's RTL (h1t_dut.v: vera65_turbo + vera_top_t, turbo unused)
 # Read-only inputs from the X16-compatible core's repository (x16-k325t) and an unmodified upstream
 # VERA checkout, as its sim/vdiff uses them:
 #   X16_REPO       a checkout of the X16-compatible core's repository (x16-k325t)    [required]
@@ -35,6 +36,9 @@ REF_SRCS="$(cd "$VERA_UPSTREAM" && find . -name '*.v' -not -path './sim/*' -not 
   $X16_REPO/sim/ref/ice40_prims.v
   $OUT/ice40_models.v"
 DUT_SRCS="$(find "$RTL/vera/rtl" -name '*.v' | sort) $RTL/vera65_bus.v $HERE/h1_dut.v"
+if [ "${VARIANT:-}" = turbo ]; then   # the turbo access mode's RTL, turbo never used (h1t_dut.v)
+    DUT_SRCS="$(find "$RTL/vera/rtl" -name '*.v' | sort) $RTL/vera_t/vera_top_t.v $RTL/vera_t/vram_if_t.v $RTL/vera_t/main_ram_t.v $RTL/vera65_bus.v $RTL/vera65_turbo.v $HERE/h1t_dut.v"
+fi
 VFLAGS="--cc -O3 --x-assign 0 --x-initial 0 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD
         --no-timing --pins-inout-enables -CFLAGS -O2 --build -j 1"
 if [ ! -f "$OUT/obj_ref/Vref__ALL.a" ]; then

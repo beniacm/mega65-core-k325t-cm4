@@ -83,6 +83,6 @@ module h2_top #(parameter [23:0] HOLD_K = 24'd7996, parameter [23:0] REL_R = 24'
     assign p_astb = ext.astb;
     assign p_vsum_l = ext.vsum_l; assign p_vsum_r = ext.vsum_r; assign p_limg = ext.lim.lim;
     assign p_mix_t = ext.mix_t; assign p_vf_run = ext.vf_run; assign p_trim = ext.trim;
-    assign p_dbg = {ext.busy, ext.par, ext.v_tog, ext.v_rdy, ext.wait_for, ext.vb_read, ext.vb_write,
+    assign p_dbg = {ext.busy, ext.par, ext.v_tog, ext.v_rdy, ext.wait_for[1:0], ext.vb_read, ext.vb_write,
                     ext.vbus.req_s[1], ext.vbus.req_done, ext.vbus.ack25, ext.vbus.on, ext.vbus.cnt[3:0]};
 endmodule

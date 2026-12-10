@@ -277,7 +277,7 @@ static int test_picture(bool pal) {
     b.Wr(0x7FFDF42, 0x03); b.Rd(0x7FFDF42, 0x03);       // reserved value: read back, acts as VIC-IV
     b.run_until_done(3 * FRAME25);
     b.Rd(0x7FFDF43, pal ? 0x00 : 0x03);
-    b.Rd(0x7FFDF45, 0x56); b.Rd(0x7FFDF46, 0x02);
+    b.Rd(0x7FFDF45, 0x56); b.Rd(0x7FFDF46, 0x03);
     b.run_until_done(10);
     printf("picture %s: %d frames (", pal ? "PAL" : "NTSC", sframes);
     for (int v : seq) printf("%c", "CVX"[v]);

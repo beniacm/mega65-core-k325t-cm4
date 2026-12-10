@@ -285,6 +285,7 @@ set files [list \
  "[file normalize "$origin_dir/src/verilog/controller_ds2.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_ext.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_bus.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_turbo.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_ym.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_rs.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_limiter.v"]"\
@@ -303,20 +304,20 @@ set files [list \
  "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/layer_renderer.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/sprite_line_buffer.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/graphics/sprite_renderer.v"]"\
- "[file normalize "$origin_dir/src/vera65/vera/rtl/main_ram.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera_t/main_ram_t.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/mult_accum.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/palette_ram.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/reset_sync.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/spi/spictrl.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/sprite_ram.v"]"\
- "[file normalize "$origin_dir/src/vera65/vera/rtl/top.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera_t/vera_top_t.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_composite.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_coslut.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_mult_u8xu8_pair.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_modulator_sinlut.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera/rtl/video/video_vga.v"]"\
- "[file normalize "$origin_dir/src/vera65/vera/rtl/vram_if.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera_t/vram_if_t.v"]"\
  "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM.v"]"\
  "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_acc.v"]"\
  "[file normalize "$origin_dir/src/vera65/ikaopm/IKAOPM_modules/IKAOPM_eg.v"]"\
