@@ -9,7 +9,7 @@ VERA sample period of VERA's time.  The ideal output is VERA's stream resampled 
 windowed sinc; delay and gain are fitted.  e = output - ideal over the last 65536 samples (4-term
 Blackman-Harris window).  Reported per run: the tone f0, the highest frame-rate line of e at f0 +- k *
 59.826 Hz (k = 1..4) and its level above the median of e's spectrum over f0 +- 300 Hz (1 Hz steps).
-Criteria (lead, fixed 2026-12-10 before the runs): gated (ntsc) run <= +6 dB; the unbuffered control
+Criteria (fixed before the runs): gated (ntsc) run <= +6 dB; the unbuffered control
 >= +20 dB; the ungated reference (pal) is shown as the path's own error floor."""
 import math
 import sys

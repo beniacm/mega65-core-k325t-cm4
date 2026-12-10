@@ -1,14 +1,14 @@
 #!/bin/bash
 # H1: build and run every configuration, then compare (about 40 minutes on 3 cores).
 #   OUT=<dir>   results; LANES=<n> parallel runs [3]
-#   CPU_GAP=<n> the adapter GAP of the CPU-paced runs (the production value) [4]
+#   CPU_GAP=<n> the adapter GAP of the CPU-paced runs (the production value) [12]
 # Runs: intrinsic GAP 32 (baseline fingerprints); intrinsic GAP 1..8 (minimum-spacing sweep;
 # GAP 1 = the spacing removed = failing control); CPU-paced (pixelclock stage + synchronisers) at
 # 40.5 and 54 MHz, two clk25 phases, script gaps and gap 0; CPU-paced with GAP 1 (information).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 : "${OUT:?OUT= result directory}"
-LANES="${LANES:-3}"; CPU_GAP="${CPU_GAP:-4}"
+LANES="${LANES:-3}"; CPU_GAP="${CPU_GAP:-12}"
 mkdir -p "$OUT"
 build() { [ -x "$OUT/h1_$3" ] || OUT="$OUT" GAP=$1 REQ_SYNC=$2 TAG=$3 "$HERE/build.sh" > "$OUT/build_$3.log" 2>&1; }
 for g in 1 2 3 4 5 6 7 8 32; do build $g 0 i$g; done

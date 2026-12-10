@@ -1,22 +1,22 @@
 #!/bin/bash
 # Build the H1 bench (h1.cpp): upstream VERA (reference) + the extension's CPU side and VERA RTL.
 #   OUT=<dir>             build / result directory                                [required]
-#   GAP=<n> STROBE=<n>    vera65_bus parameters                                   [4, 1]
+#   GAP=<n> STROBE=<n>    vera65_bus parameters                                   [12, 1]
 #   REQ_SYNC=0|1          1: CPU-paced bench (pixelclock stage + synchroniser); 0: intrinsic [1]
 #   TAG=<name>            binary suffix                                            [0]
 # Read-only inputs from the X16-compatible core's repository (x16-k325t) and an unmodified upstream
 # VERA checkout, as its sim/vdiff uses them:
-#   X16_REPO       (default /home/me/projects/mega65/x16-k325t)
-#   VERA_UPSTREAM  fpga/source of X16Community/vera-module v48.0.1 (6e8bea68a5a0)
+#   X16_REPO       a checkout of the X16-compatible core's repository (x16-k325t)    [required]
+#   VERA_UPSTREAM  fpga/source of X16Community/vera-module v48.0.1 (6e8bea68a5a0)     [required]
 #   YOSYS_SHARE    share/yosys of an installed yosys (iCE40 simulation models)
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RTL="$(cd "$HERE/../.." && pwd)"
 : "${OUT:?OUT= result directory}"
-: "${X16_REPO:=/home/me/projects/mega65/x16-k325t}"
-: "${VERA_UPSTREAM:=/home/me/projects/mega65/ext/x16/src/X16Community_vera-module/repo/fpga/source}"
+: "${X16_REPO:?X16_REPO= x16-k325t checkout}"
+: "${VERA_UPSTREAM:?VERA_UPSTREAM= vera-module v48.0.1 fpga/source}"
 : "${YOSYS_SHARE:=/opt/oss-cad-suite/share/yosys}"
-GAP="${GAP:-4}"; STROBE="${STROBE:-1}"; REQ_SYNC="${REQ_SYNC:-1}"; TAG="${TAG:-0}"
+GAP="${GAP:-12}"; STROBE="${STROBE:-1}"; REQ_SYNC="${REQ_SYNC:-1}"; TAG="${TAG:-0}"
 mkdir -p "$OUT"
 if [ ! -f "$OUT/ice40_models.v" ]; then
     python3 -I "$X16_REPO/sim/ref/extract_ice40_models.py" "$YOSYS_SHARE/ice40/cells_sim.v" "$OUT/ice40_models.v"
