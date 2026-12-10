@@ -134,8 +134,9 @@ the CPU cannot take interrupts during the job.
   the tick.
 - The sum goes through the limiter of the X16-compatible core (ceiling 29,204 = -1 dBFS, fast
   cut, slow recovery), then x LEVEL / 16, then is added to the MEGA65's sound with 20-bit
-  saturation. At LEVEL 16 the extension's HDMI samples have the X16-compatible core's level by
-  construction (same gain chain; not measured side by side).
+  saturation. At LEVEL 16 the extension's HDMI samples have the X16-compatible core's level:
+  the demo Second Reality X16 captured on both cores differs by a median of -0.01 dB (5 s
+  windows; 10th / 90th percentile -1.85 / +1.56 dB).
 - In silence the extension adds exactly 0.
 
 ## Differences from an X16 for a port
@@ -181,15 +182,10 @@ are one MEGA65 line) in an MMCM of its own; VERA runs on a BUFGCE copy of it. Ev
 the other clocks is a toggle handshake or a two-flip-flop synchroniser, bounded with
 `set_max_delay -datapath_only 10` (`qmtech-k325t-cm4.xdc`, `-clksw.xdc`).
 
-Timing of the same sources, placer directive varied (each build with its own version string):
-
-| placer directive | cpu54 setup | cpu40 | clock81p | worst `vera_clk25` crossing |
-|---|---|---|---|---|
-| `EarlyBlockPlacement` | -0.004 ns (not met) | +6.163 | +0.554 | |
-| `ExtraPostPlacementOpt` | +0.026 ns | +6.193 | +0.953 | +5.107 |
-| `ExtraTimingOpt` | +0.054 ns | +6.221 | +1.118 | +4.774 |
-| `Explore` | +0.013 ns | +6.180 | +1.195 | +5.108 |
-| `ExtraNetDelay_high` | +0.037 ns | +6.204 | +1.273 | |
+Timing of the slot 0 build (placer directive `ExtraPostPlacementOpt`): cpu54 setup +0.026 ns,
+cpu40 +6.193, clock81p +0.953, worst `vera_clk25` crossing +5.107 ns. The same sources with other
+directives: `ExtraTimingOpt` +0.054, `ExtraNetDelay_high` +0.037, `Explore` +0.013,
+`EarlyBlockPlacement` -0.004 ns (not met) at cpu54.
 
 In the build that missed, the failing path was inside the CPU (instruction register to the chip
 RAM write enable), as in builds without the extension. A rebuild with another version string can miss timing at 54 MHz;
@@ -240,11 +236,10 @@ On the board (Radxa target, 40.5 MHz unless stated, HDMI captured):
 
 ## Known limits
 
-- The 54 MHz margin is thin (table above); one placement missed by 4 ps.
-- Mute episodes on HDMI captures: the sound ramps to silence and back over about 0.33 s, once in
-  each 660 s capture with the extension and once in a capture of the core without it. Not seen in
-  51 minutes of captures of the X16-compatible core (mostly short files). Whether the board or the capture device causes
-  it is open.
+- The 54 MHz margin is thin (Build section); one placement missed by 4 ps.
+- Mute episodes on HDMI captures: the sound ramps to silence and back over about 0.3-0.5 s. Seen
+  on HDMI captures of this core with and without the extension, also while idle. The HDMI output
+  path (encoder, audio clock) is the stock MEGA65 code; the cause is open.
 - Not tested: the Luckfox target, `K325T_LINUXFB=1` with the extension, VERA output modes 2 and 3,
   CTRL bit 7, the SPI registers.
 - A future option (not built): a faster CPU access mode; VERA's internal pipeline accepts a data

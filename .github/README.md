@@ -262,14 +262,16 @@ the YM2151 at `$DF40` / `$DF41`, control and status at `$DF42-$DF4A` (ID `$56` a
 Register map, timing, differences from an X16, tests and limits: [`docs/k325t-vera65.md`](../docs/k325t-vera65.md).
 The demo port "Second Reality X16" for this extension is in the repository `beniacm/2RX16`.
 
-Slot 0 build with the extension (to be filled at publication):
+Slot 0 build with the extension (pinned: repeats the configuration data bit for bit):
 
 ```
-TBD-by-lead: VERSION_PIN="<branch>,<YYYYMMDD.HH>,<commit>"
-TBD-by-lead: make K325T_CPU_HZ=54000000 K325T_CLKSW=1 K325T_IMPL=extratiming K325T_PLACE=<directive> K325T_THREADS=4 bin/qmtech-k325t-cm4-radxacm3.bit
-TBD-by-lead: cpu54 setup slack as routed: <+x.xxx ns>
-TBD-by-lead: configuration data <bytes> bytes, md5 <md5>
+VERSION_PIN="k325t-vera,20261210.09,888a0ef6" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
+     K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
+     bin/qmtech-k325t-cm4-radxacm3.bit
 ```
+
+cpu54 setup slack as routed: +0.026 ns. Configuration data (the `.bit` without its header, the
+part written to the flash): 7,674,156 bytes, md5 `fdc3e79fbead5c88e371069e8aff479f`.
 
 ## 54 MHz CPU mode
 
