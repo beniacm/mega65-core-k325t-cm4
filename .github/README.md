@@ -195,6 +195,7 @@ it reads the RTC on this board id (`$62`); without the patch the clock reads `NO
 | `src/vhdl/chipram_k325t.vhdl`, `colourram_k325t.vhdl`, `src/tools/k325t_chipram_lanes.py` | 1 MB chip RAM in four byte lanes, 64 KB colour RAM |
 | `src/vhdl/rrb_list_expander.vhdl`, `rrb_list_frontend.vhdl` | RRB list mode (VIC-IV) |
 | `src/verilog/controller_ds2.v`, `dualshock_controller.v` | DualShock2 pads on J13 |
+| `src/vera65/` | VERA-compatible extension: `vera65_ext.v` (registers, clock lock, picture switch, sound, IRQ), `vera65_bus.v` / `vera65_ym.v` (bus adapters), `vera65_rs.v`, `vera65_limiter.v` (sound), the VERA and IKAOPM sources, benches in `sim/` |
 | `vivado/qmtech-k325t-cm4_gen.tcl`, `_impl.tcl` | Vivado project and run script |
 
 `src/vhdl/rk_iprog.vhdl` is not part of this build (this core reconfigures through upstream's
@@ -236,11 +237,39 @@ switches them on. Full register map: header of `src/vhdl/soft_rtc.vhdl`; RRB lis
 | XCTL bit 7 | fast token path (with bit 4) |
 | `$FFD71F1` XCTL2 bit 0 | 4 pixels per cycle painting (with XCTL bits 4 and 7) |
 | XCTL2 bit 1, `$D7E2` bit 0 | CPU at 54 MHz (54 MHz CPU mode below; cleared by reset) |
+| XCTL2 bit 2 | VERA-compatible extension: VERA and a YM2151 at `$DF20-$DF4F` (below; cleared by reset) |
 | `$FFD71FD`, `$FFD728C` | extension level, read only: 4 |
 | `$FFD71FE` bit 0 | read only: the module has delivered the keyboard state since configuration |
 | `$FFD71A0-$FFD71C3`, `$FFD7200-$FFD728B` | object collisions (objects 0-255 / 0-1023), status, interrupt |
 | `$FFD71E0-$FFD71E3` | RRB list mode diagnostic counters |
 | `$BFFFFFC` | attic size: write 64 for 64 MB, anything else 8 MB |
+
+## VERA-compatible extension
+
+The X16's video chip VERA (RTL v48.0.1 with FX: layers, sprites, PSG, PCM) and a YM2151 (IKAOPM)
+next to the VIC-IV, in both K325T targets. Off after every reset; XCTL2 bit 2 (`$FFD71F1`,
+read-modify-write) switches it on. Then VERA's registers are at `$DF20-$DF3F` in the X16's order,
+the YM2151 at `$DF40` / `$DF41`, control and status at `$DF42-$DF4A` (ID `$56` at `$DF45`).
+
+- Picture: either the VIC-IV's or VERA's (`$DF42`, switched in the vertical blank), no overlay.
+  VERA's picture needs the NTSC raster; VERA's clock pauses one line per frame to stay on the
+  MEGA65's 526-line frame (59.826 Hz, VERA 0.51 % faster than on an X16).
+- Sound: VERA's PSG / PCM and the YM2151, mixed as on the X16, resampled to the HDMI sample tick,
+  level `$DF44` (16 = the X16-compatible core's level), added to the MEGA65's sound.
+- Interrupts: VERA's and the YM2151's IRQ on the CPU's IRQ line; DMA reaches the registers at the 28-bit addresses `$7FFDF20-$7FFDF4F`.
+- Cost: about 4,700 LUT, 36 RAMB36 + 20 RAMB18, 14 DSP, one MMCM.
+
+Register map, timing, differences from an X16, tests and limits: [`docs/k325t-vera65.md`](../docs/k325t-vera65.md).
+The demo port "Second Reality X16" for this extension is in the repository `beniacm/2RX16`.
+
+Slot 0 build with the extension (to be filled at publication):
+
+```
+TBD-by-lead: VERSION_PIN="<branch>,<YYYYMMDD.HH>,<commit>"
+TBD-by-lead: make K325T_CPU_HZ=54000000 K325T_CLKSW=1 K325T_IMPL=extratiming K325T_PLACE=<directive> K325T_THREADS=4 bin/qmtech-k325t-cm4-radxacm3.bit
+TBD-by-lead: cpu54 setup slack as routed: <+x.xxx ns>
+TBD-by-lead: configuration data <bytes> bytes, md5 <md5>
+```
 
 ## 54 MHz CPU mode
 
@@ -428,4 +457,6 @@ git merge upstream/development
 
 As upstream: VHDL under the LGPL-3.0 unless marked otherwise (`LICENSE.txt`); the fork's files
 under the same terms. `src/verilog/dualshock_controller.v` (Katsumi Degawa) is "freeware for
-non-commercial use" per its header; only the J13 pad interface uses it.
+non-commercial use" per its header; only the J13 pad interface uses it. `src/vera65/vera/` (VERA,
+Frank van den Hoef) is under the MIT licence and `src/vera65/ikaopm/` (IKAOPM, Raki) under the
+BSD 2-Clause licence; their `LICENSE` files are next to them.
