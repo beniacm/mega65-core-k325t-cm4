@@ -10,7 +10,9 @@ What it is:
 - functionally the X16's VERA (registers, VRAM, layers, sprites, FX, PSG, PCM, interrupts) and
   YM2151, reached by the 45GS02 at `$DF20-$DF41`;
 - one picture at a time on the HDMI output: the VIC-IV's or VERA's, switchable at run time;
-- VERA's and the YM2151's sound added to the MEGA65's sound.
+- VERA's and the YM2151's sound added to the MEGA65's sound;
+- an opt-in turbo access mode: VERA accesses at VERA's own internal speed instead of the X16's bus
+  timing (Turbo access mode below); off, the access timing is the X16's.
 
 What it is not:
 
@@ -58,12 +60,13 @@ registers have no effect unless stated.
 | `$DF40` | YM address | W; R = status | | YM2151 register address |
 | `$DF41` | YM data | W; R = status | | YM2151 register data; a read at either address gives the status: bit 7 busy, bits 1 / 0 timer flags |
 | `$DF42` | PICTURE | R/W | `$00` | bits 1..0: 0 = VIC-IV, 1 = VERA; 2 and 3 read back and act as 0; bits 7..2 read 0 |
-| `$DF43` | STATUS | R | | bit 0 = VERA picture available (NTSC raster and VERA locked to it); bit 1 = NTSC raster (858 x 526); bit 2 = VERA picture shown now; bits 7..3 read 0 |
+| `$DF43` | STATUS | R | | bit 0 = VERA picture available (NTSC raster and VERA locked to it); bit 1 = NTSC raster (858 x 526); bit 2 = VERA picture shown now; bit 3 = turbo queue busy (queued writes not yet executed, or VERA's pipeline not yet settled); bits 7..4 read 0 |
 | `$DF44` | LEVEL | R/W | `$10` | gain of the extension's sound in the MEGA65 mix: LEVEL / 16 (16 = the level of the X16-compatible core's HDMI output, 8 = -6 dB, 0 = mute, up to 255 = +23.5 dB, saturating) |
 | `$DF45` | ID | R | `$56` | "V" |
-| `$DF46` | VERSION | R | `$02` | register interface version |
+| `$DF46` | VERSION | R | `$03` | register interface version: `$02` first release, `$03` adds TURBO |
 | `$DF47-$DF4A` | MIX | R | | the extension's current sound sample after the limiter, before LEVEL: L low, L high, R low, R high, 16-bit signed. An access to `$DF47` takes a snapshot of all four bytes and returns L low; `$DF48-$DF4A` return the rest of that snapshot |
-| `$DF4B-$DF4F` | | R | 0 | reserved |
+| `$DF4B` | TURBO | R/W | `$00` | bit 0 = turbo access mode (Turbo access mode below); also cleared while the extension is off; bits 7..1 read 0, reserved |
+| `$DF4C-$DF4F` | | R | 0 | reserved |
 
 The machine reset also resets VERA (registers, FX, layers, composer, sprite engine, PSG, PCM; its
 video timing keeps running) and the YM2151. VRAM, palette and sprite attribute RAM keep their
@@ -100,9 +103,12 @@ DMA reaches the registers by their 28-bit address with the I/O flag clear, e.g. 
 destination `$7FFDF23` (megabyte `$7F` by the enhanced-mode option, bank `$F`, address `$DF23`),
 destination hold set. A DMA address with the I/O flag set goes to `$FFD3xxx` (`gs4510.vhdl`) and
 does not reach the extension. Every byte is one handshaked access, paced like the CPU's (below);
-the CPU cannot take interrupts during the job.
+the CPU cannot take interrupts during the job. With TURBO = 1 the writes are queued and a job to
+DATA0 runs at up to VERA's limit (Turbo access mode).
 
 ## Timing
+
+The figures of this section are those of the X16-timed path (TURBO = 0); Turbo access mode below.
 
 - VERA accesses: a write is posted (the CPU continues after 8 cycles at 40.5 MHz, 9 at 54 MHz);
   a read waits for the data (9-11 / 11-13 cycles). Consecutive VERA accesses are spaced at least
@@ -124,6 +130,65 @@ the CPU cannot take interrupts during the job.
   generator: 65 per raster line pair, accumulator reset at every frame wrap), i.e. 1,020,783 Hz,
   not 1,022,727 Hz; PAL: 982,800 Hz. This is the stock MEGA65's behaviour. Derive CIA timer
   latches for X16 music rates from these figures.
+
+## Turbo access mode
+
+TURBO (`$DF4B` bit 0) = 1 lets the CPU and DMA reach VERA at VERA's own internal speed instead of the
+X16's bus timing. It is 0 after every reset and while the extension is off. With TURBO = 0, VERA sees
+exactly the X16-timed accesses of the Timing section.
+
+Capability test: VERSION (`$DF46`) >= `$03`, or write 1 to `$DF4B` and read it back (VERSION `$02`
+reads `$DF4B` as 0 and ignores the write).
+
+With TURBO = 1:
+
+- Accesses to `$DF20-$DF3F` go through a queue of 16 entries, in order. A write is complete for the
+  CPU when it is queued (3-4 CPU cycles at 40.5 / 54 MHz in simulation); when the queue is full, the
+  next access waits for a free entry. DMA writes the same way.
+- VERA executes the queue at its own minimum spacing, in VERA clocks (39.7 ns): 1 after a register
+  access without side effects, 2 after a CTRL write, 2 from a DATA0 / DATA1 access or an ADDR write
+  to the next write and 4 to the next read, 9 after an FX access (`$09-$0C` with DCSEL >= 2, or a
+  DATA / ADDR access in an FX address mode). Software needs no delays, FX helpers included.
+- A read waits until every write queued before it is executed and returns VERA's settled data: the
+  same values as with TURBO = 0.
+- Status reads (ISR, scanline, audio FIFO) give the state when the read reaches VERA, after the
+  writes queued before it.
+- An SPIDATA (`$DF3E`) access waits until the SPI shifter is idle; on an X16 a write while it is busy
+  is ignored. No SD card is attached (Differences from an X16).
+- The CPU's accesses use the second port of VERA's video RAM and take no slots from the layer and
+  sprite renderers: the picture is the same with and without traffic. (With TURBO = 0 the CPU's
+  accesses take renderer slots as on an X16; on lines where sprite time is used up, sprite pixels can
+  be lost under traffic, as on an X16.)
+- An access that arrives during VERA's one-line clock stop waits for it (up to 31.8 µs), as with
+  TURBO = 0. YM2151 accesses and `$DF42-$DF4F` are not queued.
+
+STATUS bit 3 is 1 while queued writes are not yet executed or VERA's pipeline has not settled. Reads
+and X16-timed accesses wait on their own; software polls bit 3 only to know that every write has
+reached VERA, for example before switching the extension off or to time code.
+
+Switching and reset:
+
+- TURBO = 0 takes effect at once. The next VERA access waits until the queue is empty and settled,
+  then runs X16-timed.
+- TURBO = 1 takes effect from the next access, after the gap of an X16-timed access still running.
+- Switching the extension off (XCTL2 bit 2) clears TURBO; queued writes are still executed.
+- A machine reset clears TURBO and discards the queued writes VERA has not acted on; a queued read
+  returns `$00`. Executed writes stay (VRAM, palette and sprite attributes keep their contents over a
+  reset). A write that VERA acts on in the last two VERA clocks before its own reset can be lost, as
+  with TURBO = 0.
+
+Throughput (simulation of the extension with the board's clocks; MB/s = 10^6 bytes per second):
+
+| access | 40.5 MHz | 54 MHz |
+|---|---|---|
+| VRAM writes, requests as soon as the previous one completes (DMA bound) | 12.6 | 12.6 |
+| VRAM writes, CPU loop with 0 / 6 other cycles per store | 10.1 / 4.05 | 12.6 / 5.40 |
+| VRAM reads, requests as soon as the previous one completes / 6 other cycles | 4.37 / 2.41 | 4.73 / 2.80 |
+| TURBO = 0 (X16 timing), writes or reads | 1.94 | 1.94 |
+
+VERA's limit is one write every 2 VERA clocks (12.6 MB/s). A read is a round trip through the clock
+crossings (about 210-280 ns), so reads are bound by the requester, not by VERA (VERA alone: one read
+every 4 clocks, 6.3 MB/s). A 320x240 8 bpp frame (76,800 bytes) takes 6.1 ms at 12.6 MB/s.
 
 ## Sound
 
@@ -210,6 +275,23 @@ Benches (Verilator; `src/vera65/sim/`):
   tick gets exactly one new value, no FIFO refill), `level` (LEVEL 16 = 16 x the limiter output;
   full-scale input limited at 29,204), `audio` (writes the output stream for `audio_error.py`).
   All PASS on this head.
+- Turbo access mode, TURBO never set: `h1` built with `VARIANT=turbo` (`h1t_dut.v`: the RTL of this
+  build with the turbo queue idle) gives H1 outputs byte-identical to the design without the turbo
+  mode (gap sweep controls and CPU-paced runs); `h2` outputs and its audio stream are identical too.
+- `h4`: the extension with the turbo queue in a model of the board top. `scripts`: the 20 H1 scripts
+  plus two of its own (a DCSEL switch directly before an affine position write; long bursts) through
+  the real dispatcher at 40.5 / 54 MHz, CPU-paced and as fast as the handshake allows, with VERA's
+  clock stops, with TURBO flipped during traffic and with the extension switched off and on during
+  traffic: every access acted on once, in order, at the right register; read values, end state of
+  VRAM / palette / sprites and VERA's register state equal to the X16-timed path. `soak`: 400,000
+  accesses of a pseudo-random mix with TURBO toggles and no pauses, equal to the same sequence
+  X16-timed. `reset` (machine reset during traffic, 12 cases), `spi` (back-to-back SPIDATA accesses
+  all transferred), `offread` (TURBO off, then at once an X16-timed read-back of the data just written;
+  STATUS bit 3), `pic` (two layers and 128 sprites with sprite time used up: the frames under traffic
+  at 12.6 MB/s equal the frames without traffic), `rate`. Failing controls, each built with one change:
+  every spacing one VERA clock shorter, no back-pressure, no wait for an idle queue, the CPU on VERA's
+  single VRAM port, and an engine whose idle detection aliases after more than 32 queued entries
+  without a pause (an earlier design: the soak and `offread` catch it).
 - Recorded as failed: the sound error-signal test (`audio_error.py`: output minus VERA's own stream
   ideally resampled, frame-rate lines <= +6 dB) failed 2 of 3 signals; the ungated reference
   exceeded the criterion too, and no frame-rate mechanism was found in the error. A first comb test
@@ -241,9 +323,10 @@ On the board (Radxa target, 40.5 MHz unless stated, HDMI captured):
   on HDMI captures of this core with and without the extension, also while idle. The HDMI output
   path (encoder, audio clock) is the stock MEGA65 code; the cause is open.
 - Not tested: the Luckfox target, `K325T_LINUXFB=1` with the extension, VERA output modes 2 and 3,
-  CTRL bit 7, the SPI registers.
-- A future option (not built): a faster CPU access mode; VERA's internal pipeline accepts a data
-  write every 2 clocks, but bus traffic then takes render slots from the picture.
+  CTRL bit 7, the SPI registers (with and without TURBO).
+- With the VERA picture selected (PICTURE = 1), the MEGA65's matrix-mode monitor and on-screen
+  keyboard are not shown; a reset returns to the VIC-IV picture.
+- PICTURE values 2 and 3 are reserved (they read back and act as 0).
 
 ## Minimal example
 
