@@ -185,6 +185,15 @@ module vera65_ext #(
         if (!gate_mode) locked <= 1'b0;
     end
 
+    // registered in clk25 before they cross: no combinational glitch reaches a synchroniser (VERA's
+    // irq_n is a combinational reduction of its status and enable registers)
+    reg avail25 = 1'b0, irq25_n = 1'b1;
+    wire virq_n, yirq_n;
+    always @(posedge clk25) begin
+        avail25 <= gate_mode && locked;
+        irq25_n <= virq_n & yirq_n;
+    end
+
     // =============================================================== VERA (clk25g)
     wire       vb_read, vb_write;
     wire [4:0] vb_a, vb_rdaddr, vb_wraddr;
@@ -196,7 +205,7 @@ module vera65_ext #(
         .bus_wraddr(vb_wraddr), .bus_wrdata(vb_wrdata), .bus_rddata(vb_rddata), .busy25());
 
     wire [3:0]  vr, vg, vb;
-    wire        vhs, vvs, vde, virq_n, astb;
+    wire        vhs, vvs, vde, astb;
     wire [23:0] asl, asr;
     vera_top #(.RECONFIG_RESET(1)) vera(.clk25(clk25g), .ext_reset(!reset_n_cpu),
         .bus_read(vb_read), .bus_write(vb_write), .bus_a(vb_a), .bus_rdaddr(vb_rdaddr),
@@ -231,7 +240,7 @@ module vera65_ext #(
     wire [9:0] next_x = hcnt + 10'd1;            // pixel index of the next clock's input pixel
     wire [9:0] vx = next_x - 10'd40;
     always @(posedge clk27) begin
-        avail_s <= {avail_s[0], gate_mode && locked};
+        avail_s <= {avail_s[0], avail25};
         mode27_a <= pic_mode; mode27 <= mode27_a;   // quasi-static register, two stages
         // the switch takes effect in the vertical blanking (more than a line without DE), so every
         // active frame comes from one source
@@ -250,7 +259,7 @@ module vera65_ext #(
 
     (* ASYNC_REG = "TRUE" *) reg [1:0] lock_px_s = 2'b00, ntsc_px_s = 2'b00, show_px_s = 2'b00;
     always @(posedge clk_px) begin
-        lock_px_s <= {lock_px_s[0], gate_mode && locked};
+        lock_px_s <= {lock_px_s[0], avail25};
         ntsc_px_s <= {ntsc_px_s[0], ntsc27};
         show_px_s <= {show_px_s[0], show};
     end
@@ -258,7 +267,7 @@ module vera65_ext #(
 
     // =============================================================== YM (clk25, ungated)
     wire signed [15:0] yl, yr;
-    wire ystb, yirq_n;
+    wire ystb;
     vera65_ym ym(.clk25(clk25), .rst(rst25), .clk_req(clk_px), .req_toggle(y_tog), .req_we(t_we),
         .req_a0(y_a0), .req_d(t_d), .rdy_toggle(y_rdy), .rdata(y_rdata),
         .irq_n(yirq_n), .left(yl), .right(yr), .sample_strobe(ystb));
@@ -373,7 +382,7 @@ module vera65_ext #(
             if (!a_run && a_lvl > 4'd8) ar_bin <= aw_c - 4'd4;
         end
         if (!enable_cpu) begin aud_l <= 20'sd0; aud_r <= 20'sd0; end
-        irq_s <= {irq_s[0], virq_n & yirq_n};
+        irq_s <= {irq_s[0], irq25_n};
     end
     assign irq_n = !(enable_cpu && !irq_s[1]);
 endmodule
