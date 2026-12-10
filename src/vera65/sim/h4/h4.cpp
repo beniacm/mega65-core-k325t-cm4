@@ -15,6 +15,7 @@
 //              H4_DISABLE=N  every N VERA accesses the extension is switched off for a while and on again;
 //                            TURBO must read 0 afterwards, then it is set again if H4_TURBO=1
 //              H4_TRACE_OUT  directory for per-script read traces
+//              H4_TIMEOUT    VERA clocks after which a script is stopped and failed [400,000,000]
 //   reset    machine reset in the middle of turbo traffic (12 trials: queue of writes, a read waiting behind
 //            writes, a write waiting for queue space); after it: TURBO 0, queue idle, VERA reset, the CPU's
 //            handshake intact, video RAM = exactly the in-order prefix of the writes VERA acted on before
@@ -389,12 +390,13 @@ static int run_script(Script &s, const Cfg &c) {
         }
     };
     uint64_t drain = 0;
+    const uint64_t tmo = getenv("H4_TIMEOUT") ? strtoull(getenv("H4_TIMEOUT"), nullptr, 0) : 400000000ULL;   // VERA clocks
     while (true) {
         b.step();
         if (pc >= s.ops.size() && pending.empty() && b.cpu_idle() && b.c25 >= base + end_c25 && mon.empty() && b.m->p_idle && !b.m->p_busy) {
             if (++drain > 2000) break;
         } else drain = 0;
-        if (b.c25 > 400000000ULL) { printf("  TIMEOUT\n"); mon_err++; break; }
+        if (b.c25 > tmo) { printf("  TIMEOUT (%llu VERA clocks)\n", (unsigned long long)tmo); mon_err++; break; }
     }
     if (!mon.empty()) { printf("  MONITOR: %zu accesses issued but never acted on\n", mon.size()); mon_err += mon.size(); }
     uint64_t es = 1469598103934665603ULL;
