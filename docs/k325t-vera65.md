@@ -204,6 +204,22 @@ VERA's limit is one write every 2 VERA clocks (12.6 MB/s). A read is a round tri
 crossings (about 210-280 ns), so reads are bound by the requester, not by VERA (VERA alone: one read
 every 4 clocks, 6.3 MB/s). A 320x240 8 bpp frame (76,800 bytes) takes 6.1 ms at 12.6 MB/s.
 
+Measured on the board (16 KB jobs timed with a CIA timer, MB/s):
+
+| job | 40.5 MHz | 54 MHz |
+|---|---|---|
+| DMA fill to DATA0 | 10.1 | 12.6 |
+| DMA copy chip RAM to DATA0 | 8.1 | 10.8 |
+| CPU loop `TXA` / `STA DATA0` / `INX` / `BNE` | 3.1 | 4.1 |
+| CPU loop `LDA DATA0` / `INX` / `BNE` | 2.0 | 2.4 |
+| FX 32-bit cache writes (bytes written) | 13.4 | 17.9 |
+| VRAM copy `LDA DATA1` / `STA DATA0` | 1.5 | 1.8 |
+| the same CPU fill with TURBO = 0 | 1.93 | 1.93 |
+
+A DMA job of 76,800 bytes per frame (a full 320x240 8 bpp picture) completed within every VERA frame
+for 3 minutes, with the picture of the untouched layer and sprite area unchanged and no click in a
+steady tone.
+
 ## Sound
 
 - VERA's PSG + PCM and the YM2151 are mixed as on the X16: 2 x (PSG + PCM) + YM.
@@ -259,12 +275,13 @@ Resources (routed, head `888a0ef6c`, placer directive `ExtraPostPlacementOpt`):
 The extension itself (`vera0`, hierarchical count): 4,674 LUT, 4,178 FF, 36 RAMB36 + 20 RAMB18,
 14 DSP; of it VERA 2,071 LUT / 33 RAMB36 + 16 RAMB18 / 3 DSP, YM2151 1,172 LUT / 3 RAMB18.
 
-With the turbo access mode and GEOMETRY (head `2f3634af5`, same command and placer directive): LUT
-76,979, FF 56,647, block RAM 368.5 (unchanged: VERA's video RAM stays 32 RAMB36, now used as true
-dual port), DSP 170 (+3, the GEOMETRY blend), BUFGCTRL 16, MMCM 6. `vera0` 5,239 LUT, 4,420 FF,
-36 RAMB36 + 20 RAMB18, 17 DSP; of it the turbo queue 237 LUT, 134 FF, no block RAM. Timing: cpu54
-+0.279 ns, cpu40 +6.447, clock81p +1.406, clock162 +0.412, clock27 +18.03, VERA's clock +23.30;
-every crossing of VERA's clock bounded by the 10 ns maximum delay (worst +4.70 ns).
+With the turbo access mode and GEOMETRY (head `5ba87f7cf`, same command and placer directive;
+configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab`): LUT 76,228, FF 56,466, block
+RAM 368.5 (unchanged: VERA's video RAM stays 32 RAMB36, now used as true dual port), DSP 170 (+3,
+the GEOMETRY blend), BUFGCTRL 16, MMCM 6. `vera0` 5,242 LUT, 4,420 FF, 36 RAMB36 + 20 RAMB18, 17 DSP;
+of it the turbo queue 238 LUT, 134 FF, no block RAM. Timing: cpu54 +0.243 ns, cpu40 +6.410, clock81p
++1.412, clock162 +0.230, clock27 +18.73, VERA's clock +24.41; every crossing of VERA's clock bounded
+by the 10 ns maximum delay (worst +3.77 ns).
 
 Clock: 50 MHz x 18 / 35.75 = 3600/143 MHz (25.1748 MHz = 27 MHz x 400/429, so 800 VERA clocks
 are one MEGA65 line) in an MMCM of its own; VERA runs on a BUFGCE copy of it. Every crossing to
@@ -326,6 +343,13 @@ Benches (Verilator; `src/vera65/sim/`):
   ran on a mixer with a sign error (since fixed) and is void.
 
 On the board (Radxa target, 40.5 MHz unless stated, HDMI captured):
+
+- Turbo access mode (build with the turbo mode, 40.5 and 54 MHz): every read-back of VRAM written by CPU
+  loops, DMA fill / copy, FX cache writes, a VRAM copy and a fill with TURBO toggled every 256 bytes
+  equal to what was written; a machine reset during traffic leaves TURBO 0 and the extension working
+  (X16-timed and turbo read-back correct); rates in Turbo access mode. Published software unchanged:
+  the hardware test's VERA frames identical to the build without the turbo mode, and the demo's
+  self-test all pass (it reports VERSION `$03`); the demo runs to its end in 815 s as before.
 
 - Extension off: BASIC screen and `$DF40-$DF4F` (all `$00`) as without the extension; regression
   set as the known-good build (BASIC loop 3.2035 / 2.4013 s at 40.5 / 54 MHz, instruction timing
