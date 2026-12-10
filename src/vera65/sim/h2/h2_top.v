@@ -39,7 +39,9 @@ module h2_top #(parameter [23:0] HOLD_K = 24'd7996, parameter [23:0] REL_R = 24'
     output wire        p_astb,
     output wire [15:0] p_dbg,
     output wire        p_mix_t, p_vf_run,
-    output wire  [1:0] p_trim
+    output wire  [1:0] p_trim,
+    output wire signed [20:0] p_vsum_l, p_vsum_r,
+    output wire [16:0] p_limg
 );
     vera65_ext #(.HOLD_K(HOLD_K), .REL_R(REL_R)) ext(
         .clk_px(clk_px), .clk25_mmcm(clk25), .clk25(clk25), .clk27(clk27), .clk_cpu(clk_cpu),
@@ -79,6 +81,7 @@ module h2_top #(parameter [23:0] HOLD_K = 24'd7996, parameter [23:0] REL_R = 24'
     assign p_mix_l = ext.mix_l;
     assign p_vraw_l = ext.v2l;
     assign p_astb = ext.astb;
+    assign p_vsum_l = ext.vsum_l; assign p_vsum_r = ext.vsum_r; assign p_limg = ext.lim.lim;
     assign p_mix_t = ext.mix_t; assign p_vf_run = ext.vf_run; assign p_trim = ext.trim;
     assign p_dbg = {ext.busy, ext.par, ext.v_tog, ext.v_rdy, ext.wait_for, ext.vb_read, ext.vb_write,
                     ext.vbus.req_s[1], ext.vbus.req_done, ext.vbus.ack25, ext.vbus.on, ext.vbus.cnt[3:0]};

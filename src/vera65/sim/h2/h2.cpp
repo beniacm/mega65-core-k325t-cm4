@@ -411,6 +411,54 @@ static int test_lastx() {
     return fail;
 }
 
+
+// --------------------------------------------------------------------------------------------- level
+// LEVEL 16 = the X16 core's HDMI level: the mix at gain 1 through the X16 core's limiter (ceiling 29204).
+//   nominal: PSG saw, volume 63 -> no limiting, value into the MEGA65 mix = 16 x (2 x VERA + YM) exactly
+//   full:    16 PSG voices + 16-bit PCM + YM, all full scale -> limited, |output| <= 29204, never the wrong sign
+static inline int64_t sxt(uint64_t v, int bits) { v &= (1ULL << bits) - 1; return (v >> (bits - 1)) ? (int64_t)v - (1LL << bits) : (int64_t)v; }
+static int test_level(const char *mode) {
+    std::string md = mode ? mode : "nominal";
+    Bench b(false);
+    b.m->enable_cpu = 1;
+    b.VW(0x05, 0); b.VW(0x00, 0xC0); b.VW(0x01, 0xF9); b.VW(0x02, 0x11);
+    int voices = md == "full" ? 16 : 1;
+    for (int v = 0; v < voices; v++) { b.VW(0x03, 1181 & 0xff); b.VW(0x03, 1181 >> 8); b.VW(0x03, 0xFF); b.VW(0x03, md == "full" ? 0x3F : 0x40); }
+    if (md == "full") {
+        b.VW(0x1B, 0x80 | 0x20 | 0x0F); b.VW(0x1C, 0);                   // 16-bit mono, volume 15
+        for (int i = 0; i < 2048; i++) { int16_t v = (i & 64) ? 32767 : -32768; b.VW(0x1D, v & 0xff); b.VW(0x1D, (v >> 8) & 0xff); }
+        b.VW(0x1C, 16);
+        const uint8_t t[] = {0x20,0xc7, 0x28,0x4a, 0x60,0,0x68,0,0x70,0,0x78,0, 0x80,0x1f,0x88,0x1f,0x90,0x1f,0x98,0x1f, 0xe0,0x0f,0xe8,0x0f,0xf0,0x0f,0xf8,0x0f, 0x08,0x78};
+        for (size_t i = 0; i < sizeof t; i += 2) { b.Wr(0x7FFDF40, t[i]); b.Wr(0x7FFDF41, t[i + 1]); b.idle(600); }
+    }
+    b.run_until_done(3 * FRAME25);
+    int64_t vmax = 0, omax = 0, amax = 0; uint64_t n = 0, wrong_sign = 0, over = 0, not_exact = 0, limited = 0;
+    int64_t last_vsum = 0;
+    uint8_t pmt = b.m->p_mix_t;
+    b.on_25 = [&]() {
+        if (b.m->p_mix_t != pmt) {           // a new limiter output (mix_l) for the vsum taken at the strobe before
+            pmt = b.m->p_mix_t; n++;
+            int64_t o = sxt(b.m->p_mix_l, 16);
+            omax = std::max<int64_t>(omax, std::llabs(o));
+            if (std::llabs(o) > 29204) over++;
+            if (std::llabs(last_vsum) > 2000 && ((o < 0) != (last_vsum < 0))) wrong_sign++;
+            if (b.m->p_limg == 0x10000 && o != last_vsum) not_exact++;
+            if (b.m->p_limg != 0x10000) limited++;
+        }
+        int64_t vs = sxt(b.m->p_vsum_l, 21);
+        if (vs != 0) last_vsum = vs;
+        vmax = std::max<int64_t>(vmax, std::llabs(vs));
+    };
+    b.on_sample = [&]() { amax = std::max<int64_t>(amax, std::llabs(sxt(b.m->aud_l, 20))); };
+    b.run25(25174825ULL * 3 / 10);
+    printf("level %s: %llu outputs; max |2 x VERA + YM| %lld, max |limiter out| %lld, max |into the MEGA65 mix| %lld (= %.3f x 16 x out); limited outputs %llu; out != sum while unlimited %llu; above 29204 %llu; wrong sign %llu\n",
+           md.c_str(), (unsigned long long)n, (long long)vmax, (long long)omax, (long long)amax, omax ? amax / (16.0 * omax) : 0.0,
+           (unsigned long long)limited, (unsigned long long)not_exact, (unsigned long long)over, (unsigned long long)wrong_sign);
+    int fail = over || wrong_sign || (md == "nominal" && (limited || amax != 16 * omax)) || (md == "full" && !limited);
+    printf("level %s -> %s\n", md.c_str(), fail ? "FAIL" : "PASS");
+    return fail;
+}
+
 // --------------------------------------------------------------------------------------------- ym
 static int test_ym() {
     Bench b(false);
@@ -495,6 +543,7 @@ int main(int argc, char **argv) {
     else if (t == "pause") f = test_pause();
     else if (t == "audio") f = test_audio(argc > 2 && !strcmp(argv[2], "pal"), argc > 3 ? argv[3] : "audio.txt", argc > 4 ? argv[4] : "tri1k");
     else if (t == "lastx") f = test_lastx();
+    else if (t == "level") f = test_level(argc > 2 ? argv[2] : "nominal");
     else if (t == "ym") f = test_ym();
     else if (t == "off") f = test_off();
     printf("H2 %s %s\n", t.c_str(), f ? "FAIL" : "PASS");

@@ -10,7 +10,8 @@
 //                  takes effect at the next frame start; bits 7..2 read 0
 //   $DF43 STATUS   (read) bit 0 = VERA picture available (NTSC raster and locked), bit 1 = NTSC raster
 //                  (858 x 526), bit 2 = VERA picture shown now
-//   $DF44 LEVEL    gain of the extension's sound in the MEGA65 mix, 16 = unity (default)
+//   $DF44 LEVEL    gain of the extension's sound in the MEGA65 mix: LEVEL / 16 x the X16 core's HDMI level
+//                  (16 = the same level, default; 8 = -6 dB, 4 = -12 dB, 0 = mute; up to 255 = +24 dB, saturating)
 //   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $02
 //   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)   $DF4B-$DF4F read 0
 // With the extension enabled, slow_devices' SFX / OPL emulation registers $DF40/$DF50/$DF60 are hidden.
@@ -343,8 +344,12 @@ module vera65_ext #(
     // (signed operands throughout: a concatenation is unsigned and would make >>> a logical shift)
     wire signed [20:0] vsum_l = $signed({{2{vcur_l[18]}}, vcur_l}) + $signed({{4{yrs_l[16]}}, yrs_l});
     wire signed [20:0] vsum_r = $signed({{2{vcur_r[18]}}, vcur_r}) + $signed({{4{yrs_r[16]}}, yrs_r});
-    wire signed [20:0] ml = vsum_l >>> 3;
-    wire signed [20:0] mr = vsum_r >>> 3;
+    // the X16 core's output stage (x16-k325t k325t/rtl/x16_audio_out.v): the sum at gain 1, then the
+    // emulator's limiter (ceiling 29204 = -1 dBFS: fast gain cut, slow recovery) -- LEVEL 16 = that level
+    wire               lim_stb;
+    wire signed [15:0] lim_l, lim_r;
+    vera65_limiter #(.IW(21), .MIX_SHIFT(0), .LIMIT(1), .CEIL(29204)) lim(.clk(clk25), .rst(rst25), .in_strobe(yrs_stb),
+        .in_l(vsum_l), .in_r(vsum_r), .out_strobe(lim_stb), .out_l(lim_l), .out_r(lim_r), .limiting());
     always @(posedge clk25) begin
         mix_stb <= 1'b0;
         if (ctick) begin
@@ -361,7 +366,7 @@ module vera65_ext #(
         // (no resampling in VERA's time, no FIFO) -- must show VERA's one-line stops as a comb
         if (ctick) begin vcur_l <= {v2l[17], v2l}; vcur_r <= {v2r[17], v2r}; end
 `endif
-        if (yrs_stb) begin mix_l <= sat16(ml); mix_r <= sat16(mr); mix_t <= !mix_t; mix_stb <= 1'b1; end
+        if (lim_stb) begin mix_l <= lim_l; mix_r <= lim_r; mix_t <= !mix_t; mix_stb <= 1'b1; end
     end
 
     // to clk_cpu: the held mix value, taken two clk_cpu cycles after its toggle arrived (the value stays

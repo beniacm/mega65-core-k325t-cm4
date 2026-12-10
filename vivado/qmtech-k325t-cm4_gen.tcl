@@ -287,6 +287,7 @@ set files [list \
  "[file normalize "$origin_dir/src/vera65/vera65_bus.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_ym.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_rs.v"]"\
+ "[file normalize "$origin_dir/src/vera65/vera65_limiter.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_gate.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_fir_ym_rom.v"]"\
  "[file normalize "$origin_dir/src/vera65/vera65_fir_vera_rom.v"]"\
