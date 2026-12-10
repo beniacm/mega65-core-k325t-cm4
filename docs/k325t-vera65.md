@@ -85,7 +85,7 @@ sprite attributes are kept).
   and PICTURE keeps its value. STATUS bit 2 tells what is shown.
 - Switch the VIC-IV to NTSC with `$D06F` bit 7 = 1. VERA locks to the new raster within a few
   frames (STATUS bit 0).
-- Width (GEOMETRY, `$DF4C`; takes effect at the next frame start, 0 after every reset):
+- Width (GEOMETRY, `$DF4C`; takes effect at the next frame start, 0 after a machine reset):
   - bit 0 = 0 (default), pixel-exact: VERA's 640 pixels at pixels 40-679, the 40 pixels on each
     side black. On a display that shows the 720 x 480 raster with square pixels, VERA's picture
     is 4:3 with square pixels.
@@ -148,7 +148,7 @@ The figures of this section are those of the X16-timed path (TURBO = 0); Turbo a
 ## Turbo access mode
 
 TURBO (`$DF4B` bit 0) = 1 lets the CPU and DMA reach VERA at VERA's own internal speed instead of the
-X16's bus timing. It is 0 after every reset and while the extension is off. With TURBO = 0, VERA sees
+X16's bus timing. It is 0 after a machine reset and while the extension is off. With TURBO = 0, VERA sees
 exactly the X16-timed accesses of the Timing section.
 
 Capability test: VERSION (`$DF46`) >= `$03`, or write 1 to `$DF4B` and read it back (VERSION `$02`
@@ -288,8 +288,9 @@ are one MEGA65 line) in an MMCM of its own; VERA runs on a BUFGCE copy of it. Ev
 the other clocks is a toggle handshake or a two-flip-flop synchroniser, bounded with
 `set_max_delay -datapath_only 10` (`qmtech-k325t-cm4.xdc`, `-clksw.xdc`).
 
-Timing of the slot 0 build (placer directive `ExtraPostPlacementOpt`): cpu54 setup +0.026 ns,
-cpu40 +6.193, clock81p +0.953, worst `vera_clk25` crossing +5.107 ns. The same sources with other
+Timing of the first build with the extension (head `888a0ef6c`, placer directive
+`ExtraPostPlacementOpt`): cpu54 setup +0.026 ns, cpu40 +6.193, clock81p +0.953, worst `vera_clk25`
+crossing +5.107 ns. The same sources with other
 directives: `ExtraTimingOpt` +0.054, `ExtraNetDelay_high` +0.037, `Explore` +0.013,
 `EarlyBlockPlacement` -0.004 ns (not met) at cpu54.
 
@@ -354,8 +355,8 @@ On the board (Radxa target, 40.5 MHz unless stated, HDMI captured):
 - Extension off: BASIC screen and `$DF40-$DF4F` (all `$00`) as without the extension; regression
   set as the known-good build (BASIC loop 3.2035 / 2.4013 s at 40.5 / 54 MHz, instruction timing
   inside the control's run-to-run range, raster split, RAM tests, DMA / SID / OPL pitch).
-- Registers: ID `$56`, VERSION `$02`, LEVEL `$10`, STATUS `$03` in NTSC and `$00` in PAL, `$07`
-  with PICTURE = 1; setting bit 2 by read-modify-write keeps the 54 MHz bit; reset clears bit 2.
+- Registers: ID `$56`, VERSION `$02` (`$03` with the turbo mode), LEVEL `$10`, STATUS `$03` in NTSC
+  and `$00` in PAL, `$07` with PICTURE = 1; setting bit 2 by read-modify-write keeps the 54 MHz bit; reset clears bit 2.
 - Picture: a 320x240 8 bpp bitmap at 2x shown centred with black sides; PICTURE toggled every frame
   for 4 s: 8 captured frames, each entirely VIC-IV or entirely VERA, none torn; PAL: VIC-IV.
 - Interrupts: VSYNC 3,590 and LINE 3,590 in 60 s (59.83 Hz). An earlier 20 s run counted one LINE
