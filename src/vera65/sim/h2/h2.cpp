@@ -11,6 +11,9 @@
 //            register with the right data (monitor), VRAM read-back equal to what was written
 //   audio    PSG triangle held 2 s; writes the 48 kHz stream (what the core's mixer receives) to a file
 //   ym       back-to-back YM address / data writes: every load in IKAOPM gets the right byte; timer IRQ
+//   geometry GEOMETRY ($DF4C): pixel-exact, 4:3 sharp, 4:3 blended against expectations computed from VERA's
+//            own frame (captured at its output); switches of GEOMETRY / PICTURE in mid-frame: every shown frame
+//            entirely one mode; control: the expectations one output pixel later must not match
 //   off      extension disabled: slow_devices sees every request, the CPU its answers, picture
 //            identical, no sound, no IRQ (also with VERA's IRQ pending)
 // Time unit u = 1/2400 of a 27 MHz period: clk27 2400, pixelclock 800, CPU 40.5 MHz 1600, clk25 2574.
@@ -227,6 +230,7 @@ static void setup_picture(Bench &b, uint32_t seed) {
 static int test_picture(bool pal) {
     Bench b(pal);
     b.m->enable_cpu = 1;
+    b.Wr(0x7FFDF4C, 0x01);                              // GEOMETRY: pixel-exact (the published picture)
     setup_picture(b, 12345);
     // VERA's own output stream (captured on its gated edges, its own counting) and the shown frames (clk27)
     std::vector<uint16_t> vf(640 * 480, 0), vf_ok;
@@ -533,6 +537,92 @@ static int test_off() {
     return fail;
 }
 
+static int test_geometry() {
+    Bench b(false);
+    b.m->enable_cpu = 1;
+    setup_picture(b, 4711);
+    b.Wr(0x7FFDF42, 0x01);                              // PICTURE = VERA
+    std::vector<uint16_t> vf(640 * 480, 0), src;
+    int cx = 0, cy = -1; uint8_t pvs = 0, pde = 0; uint32_t pg = 0; long vpix = 0;
+    b.on_25 = [&]() {
+        uint32_t g = b.m->p_gcnt;
+        if (g == pg) return;
+        pg = g;
+        uint8_t vs = b.m->p_vvs, de = b.m->p_vde;
+        if (vs && !pvs) { if (cy >= 480 && vpix == 640 * 480) src = vf; cy = 0; cx = 0; vpix = 0; }
+        if (de && cy >= 0 && cy < 480) { if (cx < 640) { vf[cy * 640 + cx] = (b.m->p_vr << 8) | (b.m->p_vg << 4) | b.m->p_vb; vpix++; } cx++; }
+        if (!de && pde && cy >= 0) { cy++; cx = 0; }
+        pvs = vs; pde = de;
+    };
+    auto comp = [](uint16_t c, int i) { return (c >> (8 - 4 * i)) & 15; };
+    // expectations for shown pixel n (0..719) of line y, 24-bit RGB; computed from the source frame
+    auto e_exact = [&](int n, int y) -> uint32_t { int x = n - 40; if (x < 0 || x >= 640) return 0; uint16_t c = src[y * 640 + x];
+        return (comp(c, 0) * 17u << 16) | (comp(c, 1) * 17u << 8) | (comp(c, 2) * 17u); };
+    auto e_43 = [&](int n, int y, bool sharp) -> uint32_t {
+        if (n > 719) n = 719;
+        int s0 = 8 * n / 9, k = sharp ? 0 : 8 * n % 9, s1 = s0 + 1 > 639 ? 639 : s0 + 1;
+        uint16_t a = src[y * 640 + s0], c = src[y * 640 + s1]; uint32_t r = 0;
+        for (int i = 0; i < 3; i++) { int v = (2 * 17 * ((9 - k) * comp(a, i) + k * comp(c, i)) + 9) / 18; r |= (uint32_t)v << (16 - 8 * i); }
+        return r; };
+    // shown frames: classify against VIC-IV / exact / sharp / blend; controls: sharp and blend one pixel later
+    std::vector<uint32_t> fr(720 * 480), vic(720 * 480);
+    int sy = -1; uint8_t pde27 = 0; long frames = 0;
+    std::vector<std::string> seq;
+    long mism[4][3] = {};            // [exact, sharp, blend, -][frames of that mode: mismatches, control mismatches, compared]
+    long mixed = 0, ctl_s = 0, ctl_b = 0, frames_s = 0, frames_b = 0, frames_e = 0, frames_v = 0;
+    bool started = false;
+    b.on_27pre = [&]() {
+        uint8_t de = b.m->vout_de;
+        if (de && !pde27 && b.ry == 1) sy = 0;
+        if (de && sy >= 0 && sy < 480 && b.rx < 720) {
+            fr[sy * 720 + b.rx] = (b.m->vout_r << 16) | (b.m->vout_g << 8) | b.m->vout_b;
+            vic[sy * 720 + b.rx] = (b.m->vin_r << 16) | (b.m->vin_g << 8) | b.m->vin_b;
+        }
+        if (!de && pde27 && sy >= 0) { if (++sy == 480) {
+            sy = -1; frames++;
+            if (started && !src.empty()) {
+                long dv = 0, de_ = 0, ds = 0, db = 0, cs = 0, cb = 0;
+                for (int y = 0; y < 480; y++) for (int n = 0; n < 720; n++) {
+                    uint32_t v = fr[y * 720 + n];
+                    dv += v != vic[y * 720 + n]; de_ += v != e_exact(n, y);
+                    ds += v != e_43(n, y, true); db += v != e_43(n, y, false);
+                    cs += v != e_43(n + 1, y, true); cb += v != e_43(n + 1, y, false);
+                }
+                const char *m = dv == 0 ? "V" : de_ == 0 ? "E" : ds == 0 ? "S" : db == 0 ? "B" : "X";
+                if (*m == 'X' && getenv("H2_DBG")) { int shown = 0; bool sh = ds < db;
+                    for (int y = 0; y < 480 && shown < 12; y++) for (int n = 0; n < 720 && shown < 12; n++) {
+                        uint32_t v = fr[y * 720 + n], w = e_43(n, y, sh);
+                        if (v != w) { printf("    %s n %d y %d got %06x want %06x (n-1 %06x n+1 %06x)\n", sh ? "sharp" : "blend", n, y, v, w, e_43(n ? n - 1 : 0, y, sh), e_43(n + 1, y, sh)); shown++; } } }
+                seq.push_back(m);
+                if (*m == 'X') { mixed++; if (mixed < 4) printf("  frame %ld mixed: vs VIC %ld, exact %ld, sharp %ld, blend %ld\n", frames, dv, de_, ds, db); }
+                if (*m == 'S') { frames_s++; ctl_s += cs; }
+                if (*m == 'B') { frames_b++; ctl_b += cb; }
+                if (*m == 'E') frames_e++;
+                if (*m == 'V') frames_v++;
+            }
+        } }
+        pde27 = de;
+    };
+    b.run_until_done(5 * FRAME25);                     // lock, VERA frame captured
+    b.call([&]() { started = true; });
+    b.Wr(0x7FFDF4C, 0x01); b.Rd(0x7FFDF4C, 0x01); b.idle(4 * FRAME25);   // pixel-exact
+    b.Wr(0x7FFDF4C, 0x02); b.Rd(0x7FFDF4C, 0x02); b.idle(4 * FRAME25);   // 4:3 sharp
+    b.Wr(0x7FFDF4C, 0x00); b.Rd(0x7FFDF4C, 0x00); b.idle(4 * FRAME25);   // 4:3 blended (default)
+    b.Wr(0x7FFDF4C, 0xFF); b.Rd(0x7FFDF4C, 0x03); b.idle(2 * FRAME25);   // bits 7..2 read 0; 3 = pixel-exact
+    // mid-frame switches (every 1.37 frames: different raster positions)
+    const uint8_t gs[] = {2, 0, 1, 3, 0, 2, 1, 0};
+    for (int i = 0; i < 8; i++) { b.Wr(0x7FFDF4C, gs[i]); if (i == 3 || i == 6) b.Wr(0x7FFDF42, 0x00); if (i == 4 || i == 7) b.Wr(0x7FFDF42, 0x01); b.idle(FRAME25 * 137 / 100); }
+    b.Rd(0x7FFDF46, 0x03);
+    b.run_until_done(2 * FRAME25);
+    printf("geometry: %ld frames classified (", (long)seq.size());
+    for (auto &x : seq) printf("%s", x.c_str());
+    printf("): VIC-IV %ld, exact %ld, sharp %ld, blended %ld, mixed %ld; control (expectation one output pixel later): sharp %ld, blended %ld mismatching samples; read errors %llu\n",
+           frames_v, frames_e, frames_s, frames_b, mixed, ctl_s, ctl_b, (unsigned long long)b.errors);
+    int fail = mixed || frames_e < 3 || frames_s < 3 || frames_b < 3 || frames_v < 1 || ctl_s == 0 || ctl_b == 0 || b.errors || src.empty();
+    printf("geometry -> %s\n", fail ? "FAIL" : "PASS");
+    return fail;
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     std::string t = argc > 1 ? argv[1] : "lock";
@@ -546,6 +636,7 @@ int main(int argc, char **argv) {
     else if (t == "level") f = test_level(argc > 2 ? argv[2] : "nominal");
     else if (t == "ym") f = test_ym();
     else if (t == "off") f = test_off();
+    else if (t == "geometry") f = test_geometry();
     printf("H2 %s %s\n", t.c_str(), f ? "FAIL" : "PASS");
     return f;
 }

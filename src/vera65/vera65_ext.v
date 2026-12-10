@@ -15,7 +15,12 @@
 //   $DF45 ID       (read) $56 ("V")      $DF46 VERSION (read) $03 (= has TURBO)
 //   $DF47-$DF4A    (read) the current mix value, L / R 16-bit signed (reading $DF47 takes it)
 //   $DF4B TURBO    bit 0 = turbo access mode (read / write; 0 after every reset and while the
-//                  extension is off); bits 7..1 read 0, reserved.  $DF4C-$DF4F read 0
+//                  extension is off); bits 7..1 read 0, reserved
+//   $DF4C GEOMETRY bit 0: 0 = VERA's 640 pixels stretched to the 720-pixel line (4:3, default),
+//                  1 = pixel-exact, 640 pixels centred with 40 black pixels each side; bit 1 (stretched
+//                  only): 0 = blended (linear between the two neighbouring source pixels), 1 = sharp
+//                  (nearest source pixel); takes effect at the next frame start; bits 7..2 read 0;
+//                  0 after every reset.  $DF4D-$DF4F read 0
 // With the extension enabled, the $DF40 part of slow_devices' SFX / OPL emulation (active only after
 // $7FEFFFF.0 = 1) is hidden; $DF50 / $DF60 still reach slow_devices.
 //
@@ -118,6 +123,7 @@ module vera65_ext #(
     reg  [1:0] pic_mode = 2'd0;
     reg  [7:0] level = 8'd16;
     reg        turbo = 1'b0;                    // $DF4B bit 0
+    reg  [1:0] geometry = 2'd0;                 // $DF4C bits 1..0
     wire [2:0] status_px;
     wire       tq_full_q, tq_idle, tq_rd_done;
 `ifdef VERA65_CTL_NO_BACKPRESSURE
@@ -174,6 +180,7 @@ module vera65_ext #(
                     8'h49: our_rdata <= mix_snap[23:16];
                     8'h4A: our_rdata <= mix_snap[31:24];
                     8'h4B: begin if (px_req_write) turbo <= px_req_wdata[0]; our_rdata <= {7'd0, px_req_write ? px_req_wdata[0] : turbo}; end
+                    8'h4C: begin if (px_req_write) geometry <= px_req_wdata[1:0]; our_rdata <= {6'd0, px_req_write ? px_req_wdata[1:0] : geometry}; end
                     default: our_rdata <= 8'h00;
                 endcase
             end
@@ -187,7 +194,7 @@ module vera65_ext #(
         if (wait_for == 3'd5 && tq_slow_ok) begin v_tog <= !v_tog; wait_for <= 3'd1; end
         if (!en_px) turbo <= 1'b0;
         if (rstpx) begin
-            pic_mode <= 2'd0; level <= 8'd16; turbo <= 1'b0;
+            pic_mode <= 2'd0; level <= 8'd16; turbo <= 1'b0; geometry <= 2'd0;
             if (wait_for == 3'd4) begin busy <= 1'b0; wait_for <= 3'd0; end   // the write is dropped
         end
     end
@@ -320,19 +327,63 @@ module vera65_ext #(
     reg        rq_in = 1'b0;                     // the pixel read is inside VERA's 640 columns
     wire [9:0] next_x = hcnt + 10'd1;            // pixel index of the next clock's input pixel
     wire [9:0] vx = next_x - 10'd40;
+    reg  [1:0] geo27_a = 2'd0, geo27 = 2'd0, geof = 2'd0;   // GEOMETRY: two stages, then per frame
+    wire       exact = geof[0];
+    // 4:3 (exact = 0): output pixel n = 0..719 shows source position 8 n / 9 = s0 + k / 9 (s0 = floor(8 n / 9),
+    // k = 8 n mod 9 = 0, 8, 7, ..., 1, 0, ...): blended = round(17 ((9 - k) src[s0] + k src[s0 + 1]) / 9) per 4-bit
+    // component (exact nearest, no tie possible), sharp = 17 src[s0]; src[640] = src[639].  The line buffer is read
+    // two pixels ahead (x2): src[s0 + 1] for pixel n, src[s0] is kept from the read before (h).  xpos = the
+    // pixel index in the NTSC line (858 clocks; set to 1 after each DE rise, wrapping through the vertical
+    // blanking, where lcnt saturates); reads for x2 = 857, 0, 1, 2 fall before this line's DE rise and take
+    // the next line (vline + 1).  VERA's picture is shown only in the NTSC raster.
+    reg  [9:0] xpos = 10'd0;
+    wire [9:0] x2   = (xpos >= 10'd856) ? xpos - 10'd856 : xpos + 10'd2;
+    reg  [9:0] s0 = 10'd0;
+    reg  [3:0] kk = 4'd0;
+    wire       start = (x2 == 10'd0);
+    wire       adv   = start || (kk != 4'd0);
+    wire [9:0] s0n   = start ? 10'd0 : s0 + {9'd0, kk != 4'd0};
+    wire [3:0] kn    = (start || kk == 4'd0) ? (start ? 4'd0 : 4'd8) : kk - 4'd1;
+    wire [9:0] a43   = (x2 == 10'd857) ? 10'd0 : (s0n == 10'd639) ? 10'd639 : s0n + 10'd1;
+    wire [1:0] l43   = (x2 <= 10'd2 || x2 == 10'd857) ? vline[1:0] + 2'd1 : vline[1:0];
+    reg [11:0] rq_prev = 12'd0, h = 12'd0;
+    reg  [3:0] k1 = 4'd0;
+    reg        adv1 = 1'b0;
+    (* use_dsp = "no" *) reg [7:0] or8 = 8'd0, og8 = 8'd0, ob8 = 8'd0;   // small constant products: LUTs
+    wire [11:0] hn = adv1 ? rq_prev : h;
+    wire [3:0] kw  = geof[1] ? 4'd0 : k1;        // sharp: weight 0 on the next pixel
+    function [7:0] blend(input [3:0] a, input [3:0] b, input [3:0] k);
+        reg [11:0] n;
+        reg [24:0] q;
+        begin
+            n = 12'd17 * ((4'd9 - k) * a + k * b);                       // <= 2295
+            q = ({13'd0, n} + 25'd4) * 25'd7282;                          // (n + 4) / 9 = (n + 4) * 7282 / 65536, exact here
+            blend = q[23:16];
+        end
+    endfunction
     always @(posedge clk27) begin
         avail_s <= {avail_s[0], avail25};
         mode27_a <= pic_mode; mode27 <= mode27_a;   // quasi-static register, two stages
+        geo27_a <= geometry; geo27 <= geo27_a;
         // the switch takes effect in the vertical blanking (more than a line without DE), so every
-        // active frame comes from one source
-        if (!vin_de && gap > 11'd900)
+        // active frame comes from one source and one geometry
+        if (!vin_de && gap > 11'd900) begin
             show <= en27_s[1] && mode27 == 2'd1 && avail_s[1];
-        rq <= lbuf[{vline[1:0], vx}];
+            geof <= geo27;
+        end
+        rq <= exact ? lbuf[{vline[1:0], vx}] : lbuf[{l43, a43}];
         rq_in <= next_x >= 10'd40 && next_x < 10'd680;
+        xpos <= (vin_de && !de27_d) ? 10'd1 : (xpos == 10'd857) ? 10'd0 : xpos + 10'd1;
+        s0 <= s0n; kk <= kn;
+        rq_prev <= rq; k1 <= kn; adv1 <= adv;
+        h <= hn;
+        or8 <= blend(hn[11:8], rq[11:8], kw);
+        og8 <= blend(hn[7:4],  rq[7:4],  kw);
+        ob8 <= blend(hn[3:0],  rq[3:0],  kw);
     end
-    wire [7:0] pr = rq_in ? {rq[11:8], rq[11:8]} : 8'd0;
-    wire [7:0] pg = rq_in ? {rq[7:4],  rq[7:4]}  : 8'd0;
-    wire [7:0] pb = rq_in ? {rq[3:0],  rq[3:0]}  : 8'd0;
+    wire [7:0] pr = exact ? (rq_in ? {rq[11:8], rq[11:8]} : 8'd0) : or8;
+    wire [7:0] pg = exact ? (rq_in ? {rq[7:4],  rq[7:4]}  : 8'd0) : og8;
+    wire [7:0] pb = exact ? (rq_in ? {rq[3:0],  rq[3:0]}  : 8'd0) : ob8;
     assign vout_de = vin_de; assign vout_hs = vin_hs; assign vout_vs = vin_vs;
     assign vout_r = (show && vin_de) ? pr : vin_r;
     assign vout_g = (show && vin_de) ? pg : vin_g;
