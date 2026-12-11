@@ -20,7 +20,7 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 |---|---|---|---|
 | MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch, no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-11`; built at `5ba87f7cf`; configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab` | flash slot 0 |
 | patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
-| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-09` | Linux module, PC |
+| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-11` | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
 The slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
