@@ -184,14 +184,16 @@ architecture Behavioral of container is
     if sw then return hz; end if;
     return 0;
   end function;
-  function cpu_div_alt_of(sw : boolean) return real is
+  -- the turbo clock's MMCM divider (CLKOUT0): 810 / 15 = 54 MHz, 810 / 10 = 81 MHz
+  function cpu_div_alt_of(sw : boolean; hz : integer) return real is
   begin
-    if sw then return 15.0; end if;
+    if sw then return real(810000000 / hz); end if;
     return 2.5;
   end function;
   constant clock_frequency      : integer := CPU_HZ_LO;
   -- HDMI audio sample timing in units that are the same real time at both clock rates: a cycle adds
-  -- AUD_W_LO (40.5 MHz) or AUD_W_HI (54 MHz); 4 / 4 without the clock switch (as before), 16 / 12
+  -- AUD_W_LO (40.5 MHz) or AUD_W_HI (turbo); 4 / 4 without the clock switch (as before), 16 / 12 (54 MHz),
+  -- 16 / 8 (81 MHz): AUD_W_HI x cpu_hz = 16 x 40.5 MHz
   function aud_w(sw : boolean; w : integer) return integer is
   begin
     if sw then return w; end if;
@@ -208,7 +210,7 @@ architecture Behavioral of container is
     end if;
     return std_logic_vector(s(19 downto 0));
   end function;
-  constant AUD_W_HI             : integer := aud_w(clk_switch, 12);
+  constant AUD_W_HI             : integer := aud_w(clk_switch, 648000000 / cpu_hz);
   signal cpu_fast               : std_logic := '0';   -- clock select (machine): 1 = cpu_hz, 0 = CPU_HZ_LO
   signal clock_lo_u, clock_hi_u : std_logic;          -- MMCM outputs: CPU clock after reset / turbo
   constant target_sample_rate   : integer := 48000;
@@ -451,14 +453,16 @@ begin
     );
 
   -- Clocks: 27 / 40.5 / 81 / 270 MHz from the 50 MHz oscillator.
-  assert cpu_hz = 40500000 or cpu_hz = 54000000
-    report "qmtech-k325t-cm4: cpu_hz must be 40500000 or 54000000" severity failure;
-  assert (not clk_switch) or cpu_hz = 54000000
-    report "qmtech-k325t-cm4: clk_switch needs cpu_hz = 54000000" severity failure;
+  -- 81000000: an overclocking experiment (branch k325t-cpu81): the CPU domain does NOT meet static
+  -- timing at 81 MHz; only with the clock switch (40.5 MHz after reset, 81 MHz while turbo is set).
+  assert cpu_hz = 40500000 or cpu_hz = 54000000 or (clk_switch and cpu_hz = 81000000)
+    report "qmtech-k325t-cm4: cpu_hz must be 40500000 or 54000000 (81000000: clock switch only)" severity failure;
+  assert (not clk_switch) or cpu_hz = 54000000 or cpu_hz = 81000000
+    report "qmtech-k325t-cm4: clk_switch needs cpu_hz = 54000000 or 81000000" severity failure;
 
-  -- clock324 (unused otherwise) becomes the 54 MHz turbo clock when clk_switch
+  -- clock324 (unused otherwise) becomes the turbo clock (54 or 81 MHz) when clk_switch
   clocks : entity work.clocking50mhz
-    generic map(cpu_div => 810000000 / CPU_HZ_LO, cpu_div_alt => cpu_div_alt_of(clk_switch))
+    generic map(cpu_div => 810000000 / CPU_HZ_LO, cpu_div_alt => cpu_div_alt_of(clk_switch, cpu_hz))
     port map(
       clk_in   => clk_in,
       clock27  => clock27,

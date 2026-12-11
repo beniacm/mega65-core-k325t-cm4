@@ -50,6 +50,9 @@ entity gs4510 is
     -- (compatible, after reset) and 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1) by a glitch-free
     -- clock multiplexer driven from cpu_fast_out (clk_switch).  Both false: as before.
     fast_clock : boolean := false;
+    -- K325T 81 MHz experiment (branch k325t-cpu81): the fast clock is 81 MHz, so 40.5 MHz time
+    -- (tick405) is every second cycle of it instead of 3 of 4
+    fast_half : boolean := false;
     clk_switch : boolean := false);
   port (
     mathclock : in std_logic;
@@ -10655,7 +10658,8 @@ begin
   clksw_pending_out <= '1' when clk_switch and turbo /= cpu_fast else '0';
 
   -- tick405: 40.5 MHz time for the real-time keepers (audio DMA time base, SID-DMA pacing): every
-  -- cycle while the CPU clock is 40.5 MHz, 3 of every 4 cycles at 54 MHz (54 x 3/4 = 40.5).
+  -- cycle while the CPU clock is 40.5 MHz, 3 of every 4 cycles at 54 MHz (54 x 3/4 = 40.5), every
+  -- second cycle at 81 MHz (fast_half).
   -- clksw (clk_switch): the clock select changes only when the CPU has been in ProcessorHold (no
   -- instruction, DMA job or hypervisor trap in progress) for 2 cycles -- so the last instruction's
   -- final fastio strobe is over and no wait state runs -- with no monitor memory access and no
@@ -10670,7 +10674,9 @@ begin
     if rising_edge(clock) then
       if fast_clock and ((not clk_switch) or cpu_fast = '1') then
         tick_ph <= tick_ph + 1;
-        if tick_ph = "10" then tick405 <= '0'; else tick405 <= '1'; end if;
+        if fast_half then
+          tick405 <= tick_ph(0);
+        elsif tick_ph = "10" then tick405 <= '0'; else tick405 <= '1'; end if;
       else
         tick_ph <= "00"; tick405 <= '1';
       end if;

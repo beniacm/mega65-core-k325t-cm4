@@ -1188,7 +1188,8 @@ begin
 
   cpu0: entity work.gs4510
     generic map(target => target, chipram_size => chipram_size, chipram_1mb => chipram_1mb,
-                fast_clock => target = qmtechk325t and CPU_HZ_FAST = 54000000,
+                fast_clock => target = qmtechk325t and (CPU_HZ_FAST = 54000000 or CPU_HZ_FAST = 81000000),
+                fast_half  => target = qmtechk325t and CPU_HZ_FAST = 81000000,
                 clk_switch => target = qmtechk325t and CPU_HZ_FAST /= cpu_frequency)
     port map(
       raster_line => vicii_raster(8 downto 0),   -- K325T raster DMA list

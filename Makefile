@@ -1421,9 +1421,9 @@ preliminaries: $(VERILOGSRCDIR)/monitor_mem.v $(M65VHDL)
 #   source switch; the bt_* pins stay inputs with a pull-down, qmtech-k325t-cm4-radxacm3-nopic.xdc;
 #   bridge VIDEO 0x70 has no effect; STATUS 51 = 0x80).  1: the module's picture on the HDMI output
 #   (m65ctl view linux), as before (STATUS 51 = 0x81).  The Luckfox target always has the picture.
-$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-nopic.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
+$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-nopic.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw81.xdc Makefile vivado/qmtech-k325t-cm4-radxacm3.setting
 	awk -v f=$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-bus.xdc -v np=$(if $(filter 1,$(K325T_LINUXFB)),,$(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3-nopic.xdc) '/^## >>> CM bus/ { while ((getline l < f) > 0) { if (l ~ /^## >>> module picture/) { if (np != "") { while ((getline m < np) > 0) print m; mp=1 } continue } if (l ~ /^## <<< module picture/) { mp=0; continue } if (!mp) print l } skip=1; next } /^## <<< CM bus/ { skip=0; next } !skip' $< > $@
-	if [ "$(K325T_CLKSW)" = 1 ]; then cat $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw.xdc >> $@; fi
+	if [ "$(K325T_CLKSW)" = 1 ]; then cat $(VHDLSRCDIR)/qmtech-k325t-cm4-clksw$(if $(filter 81000000,$(K325T_CPU_HZ)),81,).xdc >> $@; fi
 #
 # K325T_CPU_HZ (Radxa target only): the MEGA65 CPU clock.
 #   40500000 (default): 810/20 MHz, the MEGA65's 40.5 MHz.
@@ -1432,6 +1432,8 @@ $(VHDLSRCDIR)/qmtech-k325t-cm4-radxacm3.xdc:	$(VHDLSRCDIR)/qmtech-k325t-cm4.xdc 
 #             $FFD71F1 bit 1 (turbo) lets it run every cycle.  Everything that counts real time in
 #             CPU cycles is derived from this value (top generic cpu_hz).
 # Every K325T build of this branch reads the extended chip RAM ($60000-$FFFFF) with one wait cycle.
+# K325T_CPU_HZ=81000000 with K325T_CLKSW=1 (branch k325t-cpu81 only): OVERCLOCKING EXPERIMENT, turbo at
+#   810/10 MHz; setup timing is NOT met in the CPU domain at 81 MHz (qmtech-k325t-cm4-clksw81.xdc).
 # K325T_CLKSW=1 (needs K325T_CPU_HZ=54000000): a real clock switch instead -- the CPU domain runs on
 #   a 40.5 MHz clock after reset (compatible: the 40.5 MHz build's timing) and on 54 MHz while
 #   $D7E2 bit 0 / $FFD71F1 bit 1 (turbo) is set, through a glitch-free BUFGMUX_CTRL; real-time
