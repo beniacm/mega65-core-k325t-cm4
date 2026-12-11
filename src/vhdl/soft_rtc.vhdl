@@ -21,8 +21,9 @@
 --   is 54 MHz instead of 40.5 MHz, i.e. 1.33x; stored in the CPU (it snoops the write; also $D7E2
 --   bit 0), reads 0 on other builds); bit 2 = VERA-compatible extension on (src/vera65/vera65_ext.v:
 --   VERA + YM2151 at $DF20-$DF4F, picture switch, sound, IRQ; reads back 1 when set, i.e. the
---   extension exists); bits 6..3 reserved, read 0; bit 7 (read only) = 1 when a 54 MHz
---   CPU clock exists (turbo has an effect)
+--   extension exists); bits 5..3 reserved, read 0; bit 7 (read only) = 1 when a fast
+--   CPU clock exists (turbo has an effect); bit 6 (read only) = 1 when that clock is 81 MHz instead of
+--   54 MHz (branch k325t-cpu81; the freezer's speed label reads it)
 -- $FFD71F4-$FFD71F7: raster DMA list address (28 bits, little endian)
 -- $FFD71F8-$FFD71FA: list mode v3 object table address in chip RAM (20 bits, little endian)
 -- $FFD71FB: number of objects, low byte (a write also clears the high bits: 0..255 for old
@@ -169,6 +170,11 @@ architecture rtl of soft_rtc is
     if f > 40500000 then return '1'; end if;
     return '0';
   end function;
+  function fast81_bit(f : integer) return std_logic is
+  begin
+    if f >= 81000000 then return '1'; end if;
+    return '0';
+  end function;
   type rdl_t is array (0 to 3) of unsigned(7 downto 0);
   signal rdma_list      : rdl_t := (others => x"00");          -- $FFD71F4-7
   signal obj_tab        : rdl_t := (others => x"00");          -- $FFD71F8-B (B: count)
@@ -291,7 +297,7 @@ begin
         when x"E1" => fastio_rdata <= diag_v2(7 downto 0);
         when x"E2" => fastio_rdata <= diag_v2(15 downto 8);
         when x"F0" => fastio_rdata <= xctl;
-        when x"F1" => fastio_rdata <= fast54_bit(CLK_F) & "0000" & xctl2_vera & turbo_in & xctl2;
+        when x"F1" => fastio_rdata <= fast54_bit(CLK_F) & fast81_bit(CLK_F) & "000" & xctl2_vera & turbo_in & xctl2;
         when x"F4" => fastio_rdata <= rdma_list(0);
         when x"F5" => fastio_rdata <= rdma_list(1);
         when x"F6" => fastio_rdata <= rdma_list(2);
