@@ -461,6 +461,12 @@ architecture behavioural of sdcardio is
     if f > 40500000 then return 16.67; end if;
     return 25.0;
   end function;
+  function sd_phase_f(f : integer) return natural is
+  begin
+    if f >= 81000000 then return 1; end if;
+    return 0;
+  end function;
+  constant sd_phase_fast : natural := sd_phase_f(CPU_F);
   constant sd_alt_freq : real := sd_alt_f(cpu_frequency);
   constant sd_alt_freq_f : real := sd_alt_f(CPU_F);
   constant cycles_hd_s : integer := cpu_frequency / 1000000;           -- 40
@@ -873,7 +879,9 @@ begin  -- behavioural
                  SPI_FREQ_ALT_G => sd_alt_freq,
                  -- K325T clock switch: the same for the fast clock, used while cpu_fast = '1'
                  FREQ_FAST_G => 50.0 * real(CPU_F) / 40500000.0,
-                 SPI_FREQ_ALT_FAST_G => sd_alt_freq_f)
+                 SPI_FREQ_ALT_FAST_G => sd_alt_freq_f,
+                 -- 81 MHz: bus 0 (sd_emu) keeps the 1-clock SCLK phase of 40.5 / 54 MHz (sdcard.vhdl)
+                 SCLK_PHASE_FAST_G => sd_phase_fast)
     port map (
       fast_i => cpu_fast,
       cs_bo => cs_bo,

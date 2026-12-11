@@ -131,7 +131,9 @@ package SdCardPckg is
       SPI_FREQ_ALT_G  : real       := 0.0;
       -- K325T clock switch: FREQ_G and SPI_FREQ_ALT_G while fast_i = '1' (0.0: the same as without)
       FREQ_FAST_G         : real   := 0.0;
-      SPI_FREQ_ALT_FAST_G : real   := 0.0
+      SPI_FREQ_ALT_FAST_G : real   := 0.0;
+      -- K325T 40.5 / 81 MHz: normal SCLK phase (master clocks) while fast_i = '1'; 0 = from FREQ_FAST_G
+      SCLK_PHASE_FAST_G   : natural := 0
       );
     port (
       -- Host-side interface signals.
@@ -191,7 +193,12 @@ entity SdCardCtrl is
     -- K325T clock switch: FREQ_G and SPI_FREQ_ALT_G while fast_i = '1' (0.0: the same as without);
     -- the SCLK divider follows fast_i from the next SCLK phase on
     FREQ_FAST_G         : real   := 0.0;
-    SPI_FREQ_ALT_FAST_G : real   := 0.0
+    SPI_FREQ_ALT_FAST_G : real   := 0.0;
+    -- K325T 40.5 / 81 MHz: the normal SCLK phase in master clocks while fast_i = '1' (0 = from FREQ_FAST_G).
+    -- sd_emu (bus 0) is only correct with a 1-clock phase (the controller toggling SCLK every clock, as at
+    -- 40.5 and 54 MHz); FREQ_FAST_G = 100 (81 MHz) would give 2, with which sd_emu repeats a written
+    -- block forever (tb_rk_sd at FREQ_G 100: "write captured+acked" x74; the freeze hung on the board).
+    SCLK_PHASE_FAST_G   : natural := 0
     );
   port (
     -- Host-side interface signals.
@@ -231,6 +238,11 @@ architecture arch of SdCardCtrl is
   function pos_or(v, d : real) return real is
   begin
     if v > 0.0 then return v; end if;
+    return d;
+  end function;
+  function phase_or(v, d : natural) return natural is
+  begin
+    if v > 0 then return v; end if;
     return d;
   end function;
   function nmax(a, b : natural) return natural is
@@ -296,7 +308,7 @@ begin
     constant FREQ_F_C                  : real    := pos_or(FREQ_FAST_G, FREQ_G);
     constant ALT_F_C                   : real    := pos_or(SPI_FREQ_ALT_FAST_G, SPI_FREQ_ALT_G);
     constant INIT_SCLK_PHASE_PERIOD_F_C : natural := integer(round(FREQ_F_C / INIT_SPI_FREQ_G / 2.0));
-    constant SCLK_PHASE_PERIOD_F_C      : natural := integer(round(FREQ_F_C / SPI_FREQ_G / 2.0));
+    constant SCLK_PHASE_PERIOD_F_C      : natural := phase_or(SCLK_PHASE_FAST_G, integer(round(FREQ_F_C / SPI_FREQ_G / 2.0)));
     constant ALT_SCLK_PHASE_PERIOD_F_C  : natural := alt_phase(FREQ_F_C, ALT_F_C, SCLK_PHASE_PERIOD_F_C);
     constant MAX_PHASE_ALL_C : natural := nmax(nmax(MAX_CLKS_PER_SCLK_PHASE_C, INIT_SCLK_PHASE_PERIOD_F_C),
                                                nmax(nmax(SCLK_PHASE_PERIOD_F_C, ALT_SCLK_PHASE_PERIOD_F_C), ALT_SCLK_PHASE_PERIOD_C));
