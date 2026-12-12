@@ -18,14 +18,15 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 54 MHz clock switch, no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-11`; built at `5ba87f7cf`; configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab` | flash slot 0 |
-| patched freezer `FREEZER.M65` (54 MHz entry) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `e13de3bdda774c422dcc94b6aaf8cf4a` | root of the SD card image |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 40.5 / 81 MHz clock switch (overclock, "81 MHz turbo" below), no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `TBD-BY-LEAD`; built at `191cac6d2`; configuration data 7,864,012 bytes, md5 `a1ce6ac65b0ef5f2c1c0c1e059e16559` | flash slot 0 |
+| the same core with the 40.5 / 54 MHz clock switch (meets timing), the slot 0 build before | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-11`; built at `5ba87f7cf`; configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab` | flash slot 0 instead of the above |
+| patched freezer `FREEZER.M65` (`54MHZ` / `81MHZ` entry, for both builds) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `ddcde5b73b564334cd6c93d1adf35ad2` | root of the SD card image |
 | module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-11a` (needed with this slot 0 build: fixes the switch to flash slot 1) | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
-The slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
-checkout of tag `rig-2026-12-11` or of this branch (Vivado 2025.2.1). In a git worktree (where
-`.git` is a file) add `--eval=".git/HEAD: ;"` to the `make` options.
+The 54 MHz slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
+checkout of tag `rig-2026-12-11` (Vivado 2025.2.1). In a git worktree (where `.git` is a file) add
+`--eval=".git/HEAD: ;"` to the `make` options. The 81 MHz build's command is under "81 MHz turbo".
 
 ```
 VERSION_PIN="k325t-vera-turbo,20261210.20,5ba87f7c" make K325T_CPU_HZ=54000000 K325T_CLKSW=1 \
@@ -112,6 +113,9 @@ export VIVADODIR=/opt/Xilinx/2025.2.1/Vivado    # your installation
 make K325T_CPU_HZ=54000000 K325T_CLKSW=1 K325T_IMPL=extratiming \
      K325T_PLACE=EarlyBlockPlacement K325T_THREADS=4 \
      bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3, 54 MHz mode, no module picture
+make K325T_CPU_HZ=81000000 K325T_CLKSW=1 K325T_IMPL=extratiming \
+     K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
+     bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3, 81 MHz mode (overclock, see below)
 make bin/qmtech-k325t-cm4-radxacm3.bit          # Radxa CM3, 40.5 MHz only
 make bin/qmtech-k325t-cm4.bit                   # Luckfox Core3566 (40.5 MHz only, with the module picture)
 ```
@@ -206,7 +210,10 @@ generics whose defaults leave the other boards unchanged:
 
 - `gs4510.vhdl`, `viciv.vhdl`, `machine.vhdl`, `iomapper.vhdl`: the extensions below.
 - `sdcard.vhdl`, `sdcardio.vhdl`, `fake_sdcard.vhdl`: generic `DESELECT_CS_G` (chip select high
-  between commands), on for this target only.
+  between commands), on for this target only; `sdcard.vhdl` generic `SCLK_PHASE_FAST_G` (81 MHz
+  turbo only, below).
+- `opl2.v`: the status bit `$7FEFFFF.1` (sample clock) is high for half the sample period when the
+  divider exceeds 1024 (K325T turbo clocks only; at 40.5 MHz unchanged, see "81 MHz turbo").
 - `src/hyppo/main.asm`, `syspart.asm`: boots from the SD card only (no flash menu, no
   onboarding); waits and retries while no card or no `MEGA65.ROM` is there; waits for the
   module's keyboard state before the boot key checks; ALT or both SHIFTs at reset open the
@@ -236,8 +243,9 @@ switches them on. Full register map: header of `src/vhdl/soft_rtc.vhdl`; RRB lis
 | XCTL bit 6 | RRB list mode with a global object table (32-byte entries, up to 1023 objects): table address `$FFD71F8-$FFD71FA`, object count `$FFD71FB` / `$FFD728A-$FFD728B`, `$FFD71FC` bit 0 = keep the last snapshot |
 | XCTL bit 7 | fast token path (with bit 4) |
 | `$FFD71F1` XCTL2 bit 0 | 4 pixels per cycle painting (with XCTL bits 4 and 7) |
-| XCTL2 bit 1, `$D7E2` bit 0 | CPU at 54 MHz (54 MHz CPU mode below; cleared by reset) |
+| XCTL2 bit 1, `$D7E2` bit 0 | CPU at 54 MHz, or 81 MHz on the 81 MHz build (54 MHz CPU mode, 81 MHz turbo below; cleared by reset) |
 | XCTL2 bit 2 | VERA-compatible extension: VERA and a YM2151 at `$DF20-$DF4F` (below; cleared by reset) |
+| XCTL2 bits 7 / 6 | read only: bit 7 = 1 a turbo clock exists; bit 6 = 1 it is 81 MHz (0: 54 MHz) |
 | `$FFD71FD`, `$FFD728C` | extension level, read only: 4 |
 | `$FFD71FE` bit 0 | read only: the module has delivered the keyboard state since configuration |
 | `$FFD71A0-$FFD71C3`, `$FFD7200-$FFD728B` | object collisions (objects 0-255 / 0-1023), status, interrupt |
@@ -270,7 +278,7 @@ VERSION `$03` at `$DF46`).
 Register map, timing, differences from an X16, tests and limits: [`docs/k325t-vera65.md`](../docs/k325t-vera65.md).
 The demo port "Second Reality X16" for this extension is in the repository `beniacm/2RX16`.
 
-The slot 0 build with the extension is the one under "Known-good set" (configuration data, the
+The 54 MHz slot 0 build with the extension is the one under "Known-good set" (configuration data, the
 `.bit` without its header, the part written to the flash: 8,035,144 bytes, md5
 `0321529f85efb33da51f398d729342ab`; cpu54 setup slack as routed +0.243 ns).
 
@@ -284,7 +292,7 @@ document above).
 
 ## 54 MHz CPU mode
 
-The slot 0 build has two real CPU clocks. After power-on and after every reset the CPU domain
+The 54 MHz build has two real CPU clocks. After power-on and after every reset the CPU domain
 runs at 40.5 MHz, the MEGA65's clock. On request it runs at 54 MHz (x1.333). A glitch-free
 clock multiplexer (BUFGMUX_CTRL) selects between the MMCM outputs 810/20 and 810/15 MHz; neither
 mode skips cycles. Radxa target only (Makefile variables below).
@@ -317,8 +325,8 @@ Make variables (Radxa target):
 
 | variable | values |
 |---|---|
-| `K325T_CPU_HZ` | `40500000` (default) or `54000000` |
-| `K325T_CLKSW` | `1`: the clock switch (needs `54000000`); `0` (default): a single CPU clock |
+| `K325T_CPU_HZ` | `40500000` (default), `54000000`, or `81000000` (with `K325T_CLKSW=1` only; 81 MHz turbo below) |
+| `K325T_CLKSW` | `1`: the clock switch (needs `54000000` or `81000000`); `0` (default): a single CPU clock |
 | `K325T_IMPL` | `default` or `extratiming` (opt Explore, the placer directive below, phys_opt / route / post-route phys_opt AggressiveExplore) |
 | `K325T_PLACE` | placer directive of `extratiming` (default `ExtraTimingOpt`) |
 | `K325T_THREADS` | Vivado threads per step (empty: Vivado's default) |
@@ -378,6 +386,63 @@ a floppy drive, the buffered UARTs with a partner device, the J12 card at 54 MHz
 throughput at 54 MHz, temperature extremes and turbo use longer than the soaks above.
 
 K325T only: on the MEGA65's Artix-7 (-2) this CPU is estimated to close at about 46-47 MHz.
+
+## 81 MHz turbo (overclock)
+
+`K325T_CPU_HZ=81000000` with `K325T_CLKSW=1` builds the clock switch with 40.5 / 81 MHz instead of
+40.5 / 54 MHz: the turbo clock is the MMCM output 810/10 MHz (x2). A build has one turbo speed,
+54 or 81 MHz. After reset the CPU runs at 40.5 MHz as in every build; "54 MHz CPU mode" above
+applies with 81 in place of 54 (switches, real-time rates, differences from upstream).
+
+This is an overclock. The CPU domain does not meet static timing at 81 MHz on this board's
+xc7k325tffg676-1 (Vivado's slow-corner analysis): worst setup slack -5.420 ns, 6,039 failing
+endpoints. The worst paths run from the CPU state to the chip RAM block RAMs (write enable /
+address); failing endpoints are also in other CPU paths, the divider, the math unit configuration
+and the I/O mapper, a few in the monitor, VIC-IV and OPL2. The 40.5 MHz clock of the
+same build (+6.913 ns), every other clock and every hold check are met, so with turbo off the build
+is inside its timing. It works on the two boards it was tested on; other boards, a higher
+temperature or another placement can fail. No guarantee. To go back, write the 54 MHz build
+("Known-good set") to slot 0, or leave turbo off.
+
+| item | |
+|---|---|
+| switch | as at 54 MHz: `POKE $D7E2,1` / `0` (reads `$53` / `$52`), `$FFD71F1` bit 1, freezer CPU (F)REQ entry `81MHZ` |
+| `$FFD71F1` bit 6 | read only: 1 = the turbo clock is 81 MHz; 0 on the 54 MHz build |
+| freeze | a freeze does not change the clock: hypervisor and freezer run at 81 MHz when turbo was on |
+| freezer | one `FREEZER.M65` for both builds: it reads bit 6 and names the entry `54MHZ` or `81MHZ` (harness `patches/freezer/`, md5 `ddcde5b73b564334cd6c93d1adf35ad2`) |
+| constraints | `src/vhdl/qmtech-k325t-cm4-clksw81.xdc` (clocks `clock81c`, `cpu40`, `cpu81`) |
+
+What 81 MHz needed besides the clock:
+
+- 40.5 MHz time for audio DMA and SID DMA pacing: every second cycle (`gs4510` generic `fast_half`);
+  HDMI audio sample timing weight 8 per 81 MHz cycle (16 per 40.5 MHz cycle).
+- OPL2 status bit `$7FEFFFF.1`: with the 81 MHz divider (1628) it rose twice per sample, so a
+  program counting it saw twice the rate. It is now high for the first half of the period when the
+  divider exceeds 1024. 54 MHz (1085): the rate was already right, the edge moves within the period;
+  40.5 MHz (814): unchanged.
+- SD bus 0 (`sd_emu`): at 81 MHz the controller's computed SCLK phase became 2 clocks, with which
+  `sd_emu` repeated a written block forever (a freeze hung in the hypervisor). `sdcard.vhdl`
+  generic `SCLK_PHASE_FAST_G`: `sdcardio.vhdl` sets 1 for a turbo clock of 81 MHz or more, the
+  phase bus 0 has at 40.5 and 54 MHz (bus 0's SCLK is then half the CPU clock, 40.5 MHz). Card
+  init and bus 1 (J12) keep their computed dividers.
+
+Build (Vivado 2025.2.1, checkout of `191cac6d2`; this is the command of the build in "Known-good
+set"; in a git worktree add `--eval=".git/HEAD: ;"`):
+
+```
+VERSION_PIN="k325t-cpu4081,20261211.22,191cac6d2" make K325T_CPU_HZ=81000000 K325T_CLKSW=1 \
+     K325T_IMPL=extratiming K325T_PLACE=ExtraPostPlacementOpt K325T_THREADS=4 \
+     bin/qmtech-k325t-cm4-radxacm3.bit
+```
+
+The Makefile writes the bitstream although timing fails. Check the timing summary: only `cpu81`
+may have negative slack. That build: configuration data 7,864,012 bytes, md5
+`a1ce6ac65b0ef5f2c1c0c1e059e16559`; `cpu81` -5.420 ns, `cpu40` +6.913 ns, `clock162` +0.286 ns,
+`clock81p` +1.015 ns, hold +0.011 ns.
+
+Tested on the board: TBD-BY-LEAD (build `191cac6d2` on both boards: the 54 MHz build's test set at
+40.5 and 81 MHz, SD writes and reads, freeze / resume rounds, 30-minute soaks with FPGA
+temperatures, what was not tested).
 
 ## Module picture (`K325T_LINUXFB`)
 
@@ -455,6 +520,7 @@ with bus 0: do not use them with a card in J12.
   from flash (a JTAG-loaded bitstream is replaced by the flash's slot 0).
 - Synthesis runs with `-no_timing_driven` (`vivado/qmtech-k325t-cm4_impl.tcl`); timing slack at
   54 MHz depends on the placement (54 MHz CPU mode).
+- The 81 MHz build fails static timing at 81 MHz (overclock, 81 MHz turbo).
 - Radxa target: J11 shows only the MEGA65; the module's Linux picture is on the module's own
   HDMI port (or build with `K325T_LINUXFB=1`).
 
