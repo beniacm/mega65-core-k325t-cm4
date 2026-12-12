@@ -98,7 +98,9 @@ module opl2 #(
   wire [10:0] cntr_last = fast ? SAMPLE_DIV_FAST - 1 : SAMPLE_DIV - 1;   // of the clock selected now
   // sample_clk (status bit $7FEFFFF.1): high for the first part of each sample period, so ONE rising edge
   // per sample at any divider.  Dividers up to 1024: high while cntr < 512 = ~cntr[9] as before (40.5 MHz:
-  // unchanged); above 1024 (54 MHz: 1085, 81 MHz: 1628) ~cntr[9] rose twice per period -> half the divider.
+  // unchanged).  Above 1024 the high time is half the divider: at 81 MHz (1628) ~cntr[9] rose twice per
+  // period (at 0 and 1024); at 54 MHz (1085) it rose once (at 1024), so there only the edge's position in
+  // the period and the duty cycle change, not the rate.
   localparam [10:0] SC_HI      = SAMPLE_DIV > 1024 ? SAMPLE_DIV / 2 : 512;
   localparam [10:0] SC_HI_FAST = SAMPLE_DIV_FAST > 1024 ? SAMPLE_DIV_FAST / 2 : 512;
   wire [10:0] sc_hi = fast ? SC_HI_FAST : SC_HI;

@@ -453,7 +453,7 @@ begin
     );
 
   -- Clocks: 27 / 40.5 / 81 / 270 MHz from the 50 MHz oscillator.
-  -- 81000000: an overclocking experiment (branch k325t-cpu81): the CPU domain does NOT meet static
+  -- 81000000: an overclock (40.5 / 81 MHz build): the CPU domain does NOT meet static
   -- timing at 81 MHz; only with the clock switch (40.5 MHz after reset, 81 MHz while turbo is set).
   assert cpu_hz = 40500000 or cpu_hz = 54000000 or (clk_switch and cpu_hz = 81000000)
     report "qmtech-k325t-cm4: cpu_hz must be 40500000 or 54000000 (81000000: clock switch only)" severity failure;

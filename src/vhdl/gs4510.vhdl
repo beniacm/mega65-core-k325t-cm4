@@ -50,7 +50,7 @@ entity gs4510 is
     -- (compatible, after reset) and 54 MHz (turbo, $D7E2 bit 0 / $FFD71F1 bit 1) by a glitch-free
     -- clock multiplexer driven from cpu_fast_out (clk_switch).  Both false: as before.
     fast_clock : boolean := false;
-    -- K325T 81 MHz experiment (branch k325t-cpu81): the fast clock is 81 MHz, so 40.5 MHz time
+    -- K325T 40.5 / 81 MHz build (K325T_CPU_HZ=81000000): the fast clock is 81 MHz, so 40.5 MHz time
     -- (tick405) is every second cycle of it instead of 3 of 4
     fast_half : boolean := false;
     clk_switch : boolean := false);
@@ -3149,7 +3149,7 @@ begin
               return value;
             when x"E2" =>
               -- @IO:GS $D7E2 CPU:TURBO K325T clock-switch build: %0101001T, T = turbo (CPU clock 54 MHz
-              -- instead of 40.5 MHz); reads $FF (reserved, as before) on every other build.  Inside the
+              -- instead of 40.5 MHz; 81 MHz on the 40.5 / 81 MHz build); reads $FF (reserved, as before) on every other build.  Inside the
               -- $D710-$D7FF block that freezing saves and unfreezing writes back.
               if clk_switch then
                 return "0101001" & turbo;

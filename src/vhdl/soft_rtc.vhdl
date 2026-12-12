@@ -18,12 +18,12 @@
 --   no stale raster buffer pixels, lines run to the full text width)
 -- $FFD71F1: XCTL2 (read/write, cleared by reset): bit 0 = 4 px painting (VIC-IV, with XCTL bits 4
 --   and 7: the painter writes four pixels per cycle); bit 1 = turbo (clock-switch build: the CPU clock
---   is 54 MHz instead of 40.5 MHz, i.e. 1.33x; stored in the CPU (it snoops the write; also $D7E2
+--   is 54 MHz instead of 40.5 MHz, i.e. 1.33x, or 81 MHz (2x) on the 40.5 / 81 MHz build; stored in the CPU (it snoops the write; also $D7E2
 --   bit 0), reads 0 on other builds); bit 2 = VERA-compatible extension on (src/vera65/vera65_ext.v:
 --   VERA + YM2151 at $DF20-$DF4F, picture switch, sound, IRQ; reads back 1 when set, i.e. the
 --   extension exists); bits 5..3 reserved, read 0; bit 7 (read only) = 1 when a fast
 --   CPU clock exists (turbo has an effect); bit 6 (read only) = 1 when that clock is 81 MHz instead of
---   54 MHz (branch k325t-cpu81; the freezer's speed label reads it)
+--   54 MHz (K325T_CPU_HZ=81000000; the freezer's speed label reads it)
 -- $FFD71F4-$FFD71F7: raster DMA list address (28 bits, little endian)
 -- $FFD71F8-$FFD71FA: list mode v3 object table address in chip RAM (20 bits, little endian)
 -- $FFD71FB: number of objects, low byte (a write also clears the high bits: 0..255 for old

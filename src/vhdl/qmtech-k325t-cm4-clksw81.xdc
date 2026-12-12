@@ -1,4 +1,4 @@
-## K325T clock switch, 81 MHz OVERCLOCKING EXPERIMENT (branch k325t-cpu81; Makefile K325T_CLKSW=1
+## K325T clock switch, 81 MHz OVERCLOCK (Makefile K325T_CLKSW=1
 ## K325T_CPU_HZ=81000000): as qmtech-k325t-cm4-clksw.xdc, with the turbo clock = MMCM CLKOUT0 at
 ## 810 / 10 = 81 MHz.  The CPU domain does NOT meet setup timing at 81 MHz on a -1 part; these
 ## constraints describe the real clock so the report shows by how much.  cpu81 and clock81p (the
