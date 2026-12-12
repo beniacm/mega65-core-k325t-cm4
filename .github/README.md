@@ -18,10 +18,10 @@ product. Upstream's own README is [`README.md`](../README.md); this file covers 
 
 | part | repository | commit | where it goes |
 |---|---|---|---|
-| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 40.5 / 81 MHz clock switch (overclock, "81 MHz turbo" below), no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `TBD-BY-LEAD`; built at `191cac6d2`; configuration data 7,864,012 bytes, md5 `a1ce6ac65b0ef5f2c1c0c1e059e16559` | flash slot 0 |
+| MEGA65 core, target `qmtech-k325t-cm4-radxacm3`, 40.5 / 81 MHz clock switch (overclock, "81 MHz turbo" below), no module picture, VERA-compatible extension (off by default) | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-12`; built at `191cac6d2`; configuration data 7,864,012 bytes, md5 `a1ce6ac65b0ef5f2c1c0c1e059e16559` | flash slot 0 |
 | the same core with the 40.5 / 54 MHz clock switch (meets timing), the slot 0 build before | beniacm/mega65-core-k325t-cm4 | tag `rig-2026-12-11`; built at `5ba87f7cf`; configuration data 8,035,144 bytes, md5 `0321529f85efb33da51f398d729342ab` | flash slot 0 instead of the above |
 | patched freezer `FREEZER.M65` (`54MHZ` / `81MHZ` entry, for both builds) | beniacm/mega65-k325t-cm4, `patches/freezer/` | md5 `ddcde5b73b564334cd6c93d1adf35ad2` | root of the SD card image |
-| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-11a` (needed with this slot 0 build: fixes the switch to flash slot 1) | Linux module, PC |
+| module daemons and tools | beniacm/mega65-k325t-cm4 | tag `rig-2026-12-12` (`rig-2026-12-11a` or later is needed with this slot 0 build: it fixes the switch to flash slot 1) | Linux module, PC |
 | X16-compatible core | beniacm/x16-k325t | tag `rig-2026-12-09` | flash slot 1 |
 
 The 54 MHz slot 0 bitstream is repeated bit for bit (same configuration data) by this command, in a
@@ -440,9 +440,26 @@ may have negative slack. That build: configuration data 7,864,012 bytes, md5
 `a1ce6ac65b0ef5f2c1c0c1e059e16559`; `cpu81` -5.420 ns, `cpu40` +6.913 ns, `clock162` +0.286 ns,
 `clock81p` +1.015 ns, hold +0.011 ns.
 
-Tested on the board: TBD-BY-LEAD (build `191cac6d2` on both boards: the 54 MHz build's test set at
-40.5 and 81 MHz, SD writes and reads, freeze / resume rounds, 30-minute soaks with FPGA
-temperatures, what was not tested).
+Tested on the board (build `191cac6d2`, two boards, room temperature; in flash slot 0 on both
+since 2026-12-12):
+
+- Passed at 40.5 and at 81 MHz on both boards: the 54 MHz build's test set (speed and
+  instruction timing, chip RAM and attic tests, the VERA-compatible extension's register,
+  interrupt and transfer-rate tests, OPL rate in turbo), 10 saves with verify and 10 loads of 242
+  blocks from the card, 10 freeze / resume rounds per speed, cold boot from flash, the switch to
+  flash slot 1 and to a JTAG-loaded core and back. On the board with a capture device also:
+  raster timing, audio pitch, the extension's picture test, its full test program and the Second
+  Reality X16 port to its end.
+- 30 minutes at 81 MHz per board (four cycles of benchmarks, RAM tests and a stress program:
+  1596 rounds, 0 errors). FPGA die 57.5-61.4 C on one board, up to 67.2 C on the other.
+- Faster than the 54 MHz build's limits allow, by design: single lines of the instruction-timing
+  benchmark read up to 2.14 x the 40.5 MHz figure (expected 2.0), and a plain CPU loop writing
+  to the extension reaches 1886 KB/s (1441 KB/s at 40.5 MHz).
+- Not clean, on this build and on the 54 MHz build alike: a machine reset during traffic to the
+  VERA-compatible extension (Known limits).
+- One JTAG reload of the build failed on one board and worked on the retry.
+- Not tested: runs longer than 30 minutes, a die temperature above 67 C, the J12 card,
+  Ethernet, the buffered UARTs and a floppy drive at 81 MHz.
 
 ## Module picture (`K325T_LINUXFB`)
 
@@ -521,6 +538,12 @@ with bus 0: do not use them with a card in J12.
 - Synthesis runs with `-no_timing_driven` (`vivado/qmtech-k325t-cm4_impl.tcl`); timing slack at
   54 MHz depends on the placement (54 MHz CPU mode).
 - The 81 MHz build fails static timing at 81 MHz (overclock, 81 MHz turbo).
+- A machine reset while a program is writing to the VERA-compatible extension can leave the
+  extension answering one access late, or the CPU waiting on an access to it, until the next
+  reset. Seen in 8 of 30 such resets on the 81 MHz build and in 3 of 30 on the 54 MHz build
+  (one board); not dependent on the CPU speed. A second reset clears it.
+- The OPL status-bit rate at 40.5 MHz reads 48710 or 49525 per second from run to run, on the
+  54 MHz build and on the 81 MHz build (the sound output does not use that bit).
 - Radxa target: J11 shows only the MEGA65; the module's Linux picture is on the module's own
   HDMI port (or build with `K325T_LINUXFB=1`).
 
